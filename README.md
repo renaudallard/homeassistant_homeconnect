@@ -312,7 +312,8 @@ time format your profile asks for, while
 the duration counts down what is left. The start button reads Running,
 Waiting to start or Finished instead, and becomes a pause or a resume on a
 dishwasher that can be paused from afar, which most cannot. The programme
-and its options are locked until the run is over.
+and its options are locked until the run is over, all but Silent, which
+quietens a wash already under way.
 
     type: custom:homeconnect-dishwasher-card
 

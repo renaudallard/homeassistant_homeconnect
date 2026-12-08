@@ -24,13 +24,15 @@ const CARD = "homeconnect-dishwasher-card";
 // programmes and once as a setting of its own, ends up with two switches
 // called the same thing, and Home Assistant puts a number on the end of the
 // second. So a numbered tail is the same option.
+// Silence on demand quietens a wash already under way for a while, so it is
+// the one option the card still offers once a programme has started.
 const OPTIONS = [
   { slug: "vario_speed_plus", label: "SpeedPerfect+", icon: "mdi:fast-forward" },
   { slug: "extra_dry", label: "Extra dry", icon: "mdi:tumble-dryer" },
   { slug: "hygiene_plus", label: "Hygiene+", icon: "mdi:shield-plus-outline" },
   { slug: "half_load", label: "Half load", icon: "mdi:circle-half-full" },
   { slug: "intensiv_zone", label: "Intensive zone", icon: "mdi:target" },
-  { slug: "silence_on_demand", label: "Silent", icon: "mdi:volume-off" },
+  { slug: "silence_on_demand", label: "Silent", icon: "mdi:volume-off", running: true },
 ].map((option) => ({
   ...option,
   tail: new RegExp(`_${option.slug}(?:_\\d+)?$`),
@@ -383,8 +385,9 @@ class HomeConnectDishwasherCard extends HTMLElement {
     const key = op ? leaf((op.attributes && op.attributes.value) || op.state) : undefined;
     const busy = UNDER_WAY.has(key);
 
-    // A programme and its options are chosen before it starts, and the
-    // appliance turns down a change to either once it is under way.
+    // A programme and its options are chosen before it starts, so they are
+    // locked while it is under way, all but Silence on demand, which is for
+    // quietening a wash in progress.
     const picker = this._pick("programme");
     this._fill(picker, found.programme);
     if (picker && busy) picker.disabled = true;
@@ -447,7 +450,8 @@ class HomeConnectDishwasherCard extends HTMLElement {
       // drops a call to an entity that is not there, so a pill left pressable
       // would do nothing at all and say nothing about why.
       const value = this._value(found.options[option.slug]);
-      pill.disabled = busy || value === undefined || value === "unavailable";
+      pill.disabled =
+        (busy && !option.running) || value === undefined || value === "unavailable";
       pill.classList.toggle("on", value === "on");
     }
 
