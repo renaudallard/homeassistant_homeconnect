@@ -110,6 +110,10 @@ const DOING = {
 // How many bits a forecast bar is drawn in, the way the app draws it.
 const SEGMENTS = 5;
 
+// The seconds in each unit Home Assistant offers for a length of time. The
+// micro is the Greek letter, which is how Home Assistant writes it.
+const SECONDS = { "μs": 1e-6, ms: 1e-3, s: 1, min: 60, h: 3600, d: 86400 };
+
 const OFF = new Set(["off", "inactive", "", undefined, null, "unavailable", "unknown"]);
 
 // The last part of a value, so a key reads as its own tail: Eco50 from
@@ -217,13 +221,15 @@ class HomeConnectDishwasherCard extends HTMLElement {
     }
   }
 
-  // A duration in seconds, whatever unit it is shown in.
+  // A duration in seconds, whatever unit it is shown in. Home Assistant
+  // writes a converted figure to 15 digits, so it is rounded back to the
+  // second it was worked out from.
   _seconds(entity_id) {
     const state = entity_id && this._hass && this._hass.states[entity_id];
     if (!state) return NaN;
     const value = Number(state.state);
     const unit = state.attributes && state.attributes.unit_of_measurement;
-    return value * ({ min: 60, h: 3600, d: 86400 }[unit] || 1);
+    return Math.round(value * (SECONDS[unit] || 1));
   }
 
   _call(entity_id, domain, service, extra) {
