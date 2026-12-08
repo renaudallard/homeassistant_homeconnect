@@ -204,20 +204,31 @@ class HomeConnectDishwasherCard extends HTMLElement {
     return state ? state.state : undefined;
   }
 
-  // A time of day the way the user's profile asks for it: in the language
-  // Home Assistant is set to, or the browser's own, and in 12 or 24 hours
-  // where the profile says which.
+  // A time of day written the way Home Assistant writes one for this user:
+  // in the profile's language, in 12 or 24 hours as the profile says or as
+  // its language or the system writes them, and on the browser's clock or
+  // the server's, whichever the profile asks for.
   _time(date) {
     const locale = this._hass.locale || {};
+    const language = locale.language || this._hass.language;
     const format = locale.time_format;
-    const options = { hour: "2-digit", minute: "2-digit" };
-    if (format === "12") options.hour12 = true;
-    if (format === "24") options.hour12 = false;
-    const language = format === "system" ? undefined : locale.language || this._hass.language;
+    const zone = locale.time_zone === "local" ? undefined : (this._hass.config || {}).time_zone;
     try {
-      return date.toLocaleTimeString(language, options);
+      const twelve =
+        format === "language" || format === "system"
+          ? new Date("January 1, 2023 22:00:00")
+              .toLocaleString(format === "language" ? language : undefined)
+              .includes("10")
+          : format === "12";
+      return new Intl.DateTimeFormat(language, {
+        hour: "numeric",
+        minute: "2-digit",
+        hourCycle: twelve ? "h12" : "h23",
+        timeZone: zone,
+      }).format(date);
     } catch (_err) {
-      return date.toLocaleTimeString(undefined, options);
+      // A malformed language tag, or a time zone this browser does not know.
+      return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
     }
   }
 
