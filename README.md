@@ -309,8 +309,8 @@ selected rather than sitting there doing nothing.
 Once a programme is under way the card says so: what the appliance reports
 it is doing, how far along it is on a bar, and when it should be done in the
 time format and time zone your profile asks for, while
-the duration counts down what is left. The start button reads Running,
-Waiting to start or Finished instead, and becomes a pause or a resume on a
+the duration counts down what is left. The start button says the same in
+place of Start, and becomes a pause or a resume on a
 dishwasher that can be paused from afar, which most cannot. The programme
 and its options are locked until the run is over, all but Silent, which
 quietens a wash already under way.

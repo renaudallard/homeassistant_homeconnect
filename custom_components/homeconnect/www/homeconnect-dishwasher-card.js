@@ -87,25 +87,17 @@ function role(entity_id, entity) {
 }
 
 // The operation states in which a programme is under way, or has just been,
-// and the card shows how far along it is instead of only what it would cost.
-const UNDER_WAY = new Set([
-  "DelayedStart",
-  "Run",
-  "Pause",
-  "ActionRequired",
-  "Aborting",
-  "Finished",
+// so the card shows how far along it is instead of only what it would cost:
+// what the card calls each one, on the panel and the start button alike,
+// and the icon the button wears for it.
+const UNDER_WAY = new Map([
+  ["DelayedStart", { label: "Delayed start", icon: "mdi:timer-sand" }],
+  ["Run", { label: "Running", icon: "mdi:progress-clock" }],
+  ["Pause", { label: "Paused", icon: "mdi:pause" }],
+  ["ActionRequired", { label: "Needs attention", icon: "mdi:alert-circle-outline" }],
+  ["Aborting", { label: "Stopping", icon: "mdi:stop" }],
+  ["Finished", { label: "Finished", icon: "mdi:check" }],
 ]);
-
-// What each of those reads as on the card.
-const DOING = {
-  DelayedStart: "Delayed start",
-  Run: "Running",
-  Pause: "Paused",
-  ActionRequired: "Needs attention",
-  Aborting: "Stopping",
-  Finished: "Finished",
-};
 
 // How many bits a forecast bar is drawn in, the way the app draws it.
 const SEGMENTS = 5;
@@ -400,7 +392,8 @@ class HomeConnectDishwasherCard extends HTMLElement {
     // it holds in every language.
     const op = this._hass.states[found.operation];
     const key = op ? leaf((op.attributes && op.attributes.value) || op.state) : undefined;
-    const busy = UNDER_WAY.has(key);
+    const doing = UNDER_WAY.get(key);
+    const busy = doing !== undefined;
 
     // A programme and its options are chosen before it starts, so they are
     // locked while it is under way, all but Silence on demand, which is for
@@ -441,9 +434,8 @@ class HomeConnectDishwasherCard extends HTMLElement {
       if (dur) dur.textContent = busy ? "Remaining" : "Duration";
       if (busy) {
         // Reached directly, the appliance gives its key and no words for it,
-        // so the card has its own; anything it does not know is shown as is.
-        root.querySelector('[data-k="operation"]').textContent =
-          DOING[key] || (op.state && !op.state.includes(".") ? op.state : key);
+        // so the card has its own.
+        root.querySelector('[data-k="operation"]').textContent = doing.label;
         const raw = this._value(found.progress);
         const pct = Number(raw);
         const known = raw !== undefined && raw !== "" && !Number.isNaN(pct);
@@ -491,13 +483,8 @@ class HomeConnectDishwasherCard extends HTMLElement {
         } else if (key === "Pause" && usable(found.resume)) {
           [label, icon, press] = ["Resume", "mdi:play", found.resume];
         } else {
-          [label, icon] = {
-            DelayedStart: ["Waiting to start", "mdi:timer-sand"],
-            Pause: ["Paused", "mdi:pause"],
-            ActionRequired: ["Needs attention", "mdi:alert-circle-outline"],
-            Aborting: ["Stopping", "mdi:stop"],
-            Finished: ["Finished", "mdi:check"],
-          }[key] || ["Running", "mdi:progress-clock"];
+          label = doing.label;
+          icon = doing.icon;
         }
       }
       this._press = press;
