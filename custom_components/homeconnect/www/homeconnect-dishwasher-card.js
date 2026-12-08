@@ -4,14 +4,15 @@
 // pills with an icon each, the power and the child lock to hand, and a start
 // and a stop, with the door warning across the top while the door is open.
 // While a programme runs, what the appliance is doing, how far along it is
-// and when it should be done take the place of nothing: they go above the
-// forecasts, and the duration counts down what is left.
+// and when it should be done go above the forecasts, and the duration counts
+// down what is left.
 //
 // It reads and drives the entities the integration already makes, so there is
 // nothing to wire up: the programme select, the power switch or select, the
 // option switches, the child lock, the energy and water forecasts, the
-// remaining time and the two programme buttons are found on the appliance by
-// their translation key or the names they carry.
+// remaining time, the operation state, the programme progress, the finishing
+// time, the two programme buttons and the pause and resume buttons are found
+// on the appliance by their translation key or the names they carry.
 //
 // Bundled with the homeconnect integration, which serves this file and adds it
 // as a dashboard resource, so there is no resource to add by hand.
@@ -69,7 +70,7 @@ const FIELDS = {
   remaining: /^sensor\..*_remaining_program(?:me)?_time$/,
   progress: /^sensor\..*_program(?:me)?_progress$/,
   operation: /^sensor\..*_operation_state$/,
-  // Only some dishwashers can be paused from afar; most cannot.
+  // Only some dishwashers can be paused from afar.
   pause: /^button\..*_pause_program(?:me)?$/,
   resume: /^button\..*_resume_program(?:me)?$/,
   door: /^binary_sensor\..*_door_state$/,
