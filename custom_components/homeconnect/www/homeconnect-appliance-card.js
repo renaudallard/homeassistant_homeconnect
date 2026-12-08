@@ -20,6 +20,10 @@ const CARD = "homeconnect-appliance-card";
 // How many bits a forecast bar is drawn in, the way the app draws it.
 const SEGMENTS = 5;
 
+// The seconds in each unit Home Assistant offers for a length of time. The
+// micro is the Greek letter, which is how Home Assistant writes it.
+const SECONDS = { "μs": 1e-6, ms: 1e-3, s: 1, min: 60, h: 3600, d: 86400 };
+
 const OFF = new Set(["off", "inactive", "", undefined, null, "unavailable", "unknown"]);
 
 // What an entity's state is while it cannot be used at all.
@@ -184,6 +188,16 @@ class HomeConnectApplianceCard extends HTMLElement {
     if (!id || !this._hass) return undefined;
     const state = this._hass.states[id];
     return state ? state.state : undefined;
+  }
+
+  // A duration in seconds, whatever unit it is shown in. Home Assistant
+  // writes a converted figure to 15 digits, so it is rounded back to the
+  // second it was worked out from.
+  _seconds(id) {
+    const state = id && this._hass && this._hass.states[id];
+    if (!state) return NaN;
+    const unit = state.attributes && state.attributes.unit_of_measurement;
+    return Math.round(Number(state.state) * (SECONDS[unit] || 1));
   }
 
   _attr(id, name) {
@@ -378,7 +392,7 @@ class HomeConnectApplianceCard extends HTMLElement {
     if (found.water) this._stat("water", found.water);
     const num = root.querySelector('[data-k="remaining"]');
     if (num) {
-      const left = Number(this._value(found.remaining));
+      const left = this._seconds(found.remaining);
       num.textContent = left > 0 ? clock(left) : "—";
     }
 

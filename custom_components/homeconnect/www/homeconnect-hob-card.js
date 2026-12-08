@@ -67,6 +67,10 @@ const OFF = new Set(["off", "inactive", "0", "", undefined, null, "unavailable",
 // the text put in front of it says Residual, so both are the same plate.
 const HOT = new Set(["residualheat", "residuelheat"]);
 
+// The seconds in each unit Home Assistant offers for a length of time. The
+// micro is the Greek letter, which is how Home Assistant writes it.
+const SECONDS = { "μs": 1e-6, ms: 1e-3, s: 1, min: 60, h: 3600, d: 86400 };
+
 // Every device that has zone readings on it, which is every hob.
 function hobDevices(hass) {
   const entities = (hass && hass.entities) || {};
@@ -162,6 +166,16 @@ class HomeConnectHobCard extends HTMLElement {
     if (!entity_id) return undefined;
     const state = this._hass.states[entity_id];
     return state ? state.state : undefined;
+  }
+
+  // A duration in seconds, whatever unit it is shown in. Home Assistant
+  // writes a converted figure to 15 digits, so it is rounded back to the
+  // second it was worked out from.
+  _seconds(entity_id) {
+    const state = entity_id && this._hass.states[entity_id];
+    if (!state) return NaN;
+    const unit = state.attributes && state.attributes.unit_of_measurement;
+    return Math.round(Number(state.state) * (SECONDS[unit] || 1));
   }
 
   // What a reading holds as the appliance names it. Over the cloud the state
@@ -380,7 +394,7 @@ class HomeConnectHobCard extends HTMLElement {
     // figure, and a countdown beside it. Neither shows on an idle or warm plate.
     tile.querySelector(".temp").textContent =
       active && temp && big !== `${temp}°` ? `${temp}°` : "";
-    const remaining = Number(this._value(fields.remaining_program_time));
+    const remaining = this._seconds(fields.remaining_program_time);
     tile.querySelector(".left").textContent =
       active && remaining > 0 ? clock(remaining) : "";
 
