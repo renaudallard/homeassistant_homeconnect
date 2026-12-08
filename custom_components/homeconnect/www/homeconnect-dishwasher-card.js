@@ -89,12 +89,13 @@ function role(entity_id, entity) {
 // The operation states in which a programme is under way, or has just been,
 // so the card shows how far along it is instead of only what it would cost:
 // what the card calls each one, on the panel and the start button alike,
-// and the icon the button wears for it.
+// the icon the button wears for it, and whether the run is still heading
+// for an end it can be ready by, which one stopping or finished is not.
 const UNDER_WAY = new Map([
-  ["DelayedStart", { label: "Delayed start", icon: "mdi:timer-sand" }],
-  ["Run", { label: "Running", icon: "mdi:progress-clock" }],
-  ["Pause", { label: "Paused", icon: "mdi:pause" }],
-  ["ActionRequired", { label: "Needs attention", icon: "mdi:alert-circle-outline" }],
+  ["DelayedStart", { label: "Delayed start", icon: "mdi:timer-sand", ready: true }],
+  ["Run", { label: "Running", icon: "mdi:progress-clock", ready: true }],
+  ["Pause", { label: "Paused", icon: "mdi:pause", ready: true }],
+  ["ActionRequired", { label: "Needs attention", icon: "mdi:alert-circle-outline", ready: true }],
   ["Aborting", { label: "Stopping", icon: "mdi:stop" }],
   ["Finished", { label: "Finished", icon: "mdi:check" }],
 ]);
@@ -446,7 +447,7 @@ class HomeConnectDishwasherCard extends HTMLElement {
         const end = this._value(found.finish);
         const at = end ? new Date(end) : null;
         root.querySelector('[data-k="finish"]').textContent =
-          at && !Number.isNaN(at.getTime()) && key !== "Finished"
+          at && !Number.isNaN(at.getTime()) && doing.ready
             ? `Ready at ${this._time(at)}`
             : "";
       }
