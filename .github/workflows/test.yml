@@ -31,12 +31,15 @@ jobs:
           python -m pip install --upgrade pip
           # Pinned: an upstream release of Home Assistant or of the test shim
           # would otherwise turn main red without anything here changing.
+          # habluetooth too, at Home Assistant's own constraint: it comes in
+          # unpinned, and 10.0.0 dropped what the test shim patches.
           pip install \
             ruff==0.16.3 \
             mypy==2.3.1 \
             pytest==9.0.3 \
             pytest-asyncio==1.4.0 \
             homeassistant==2026.9.1 \
+            habluetooth==6.26.11 \
             pytest-homeassistant-custom-component==0.13.364
       - name: Lint
         run: |
