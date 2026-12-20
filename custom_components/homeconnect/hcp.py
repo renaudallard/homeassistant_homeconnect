@@ -513,6 +513,17 @@ class HcpLink:
         if changes or whole:
             self._on_described(changes, whole)
 
+            # Some appliances include current values in
+            # descriptionChange notifications.
+            values = {
+                uid: details["value"]
+                for uid, details in changes.items()
+                if "value" in details
+            }
+
+            if values:
+                self._on_values(values)
+
     async def _reply(self, said: dict[str, Any], data: Any) -> None:
         await self._write(
             {
