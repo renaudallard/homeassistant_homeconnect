@@ -14,7 +14,7 @@
   "iot_class": "cloud_push",
   "issue_tracker": "https://github.com/renaudallard/homeassistant_homeconnect/issues",
   "requirements": [],
-  "version": "2026.12.4",
+  "version": "2026.12.5",
   "zeroconf": [
     "_homeconnect._tcp.local."
   ]
