@@ -502,27 +502,22 @@ class HcpLink:
 
         Whole is the answer to asking for every change, which stands in for
         whatever was said before; otherwise it is one change on top of them.
+
+        A change may also carry what the thing now holds. The app reads that
+        value as one sent to /ro/values, and a fridge has been seen saying
+        its doors this way, so it is handed on as one.
         """
-        if not isinstance(data, list) or self._on_described is None:
+        if not isinstance(data, list):
             return
-        changes = {
-            int(one["uid"]): {k: v for k, v in one.items() if k != "uid"}
-            for one in data
-            if isinstance(one, dict) and isinstance(one.get("uid"), int)
-        }
-        if changes or whole:
-            self._on_described(changes, whole)
-
-            # Some appliances include current values in
-            # descriptionChange notifications.
-            values = {
-                uid: details["value"]
-                for uid, details in changes.items()
-                if "value" in details
+        if self._on_described is not None:
+            changes = {
+                int(one["uid"]): {k: v for k, v in one.items() if k != "uid"}
+                for one in data
+                if isinstance(one, dict) and isinstance(one.get("uid"), int)
             }
-
-            if values:
-                self._on_values(values)
+            if changes or whole:
+                self._on_described(changes, whole)
+        self._values([one for one in data if isinstance(one, dict) and "value" in one])
 
     async def _reply(self, said: dict[str, Any], data: Any) -> None:
         await self._write(

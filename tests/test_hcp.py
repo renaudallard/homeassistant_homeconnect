@@ -627,6 +627,17 @@ async def test_a_value_said_in_a_description_change_is_a_value(
     assert seen == [{0x020F: 0, 0x1001: 1, 0x1000: False}, {0x020F: 0}]
 
 
+async def test_a_value_in_a_description_change_needs_no_one_told_of_it(
+    session: aiohttp.ClientSession,
+) -> None:
+    """A link nobody asked to hear of description changes, as talk_to
+    makes one, still hears the values said in them."""
+    seen: list[dict[int, Any]] = []
+    link = HcpLink(session, "fridge", KEY, None, seen.append, lambda _c: None)
+    await tell(link, "/ro/descriptionChange", "NOTIFY", [{"uid": 0x1001, "value": 1}])
+    assert seen == [{0x1001: 1}]
+
+
 async def test_a_frame_holding_nothing_readable_is_passed_over(
     session: aiohttp.ClientSession,
 ) -> None:
