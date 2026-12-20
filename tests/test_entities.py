@@ -165,6 +165,109 @@ async def test_the_door_is_a_door(hass: HomeAssistant, washer: MockConfigEntry) 
     assert state.attributes["device_class"] == "door"
 
 
+# What a fridge says its doors in, one key for each compartment, as the PR #8
+# fridge does. The older fridge list writes Close rather than Closed.
+FRIDGE_DOORS = [
+    {
+        "key": "Refrigeration.Common.Status.Door.Freezer",
+        "value": "Refrigeration.Common.EnumType.Door.States.Open",
+    },
+    {
+        "key": "Refrigeration.Common.Status.Door.Refrigerator",
+        "value": "Refrigeration.Common.EnumType.Door.States.Closed",
+    },
+    {
+        "key": "Refrigeration.FridgeFreezer.Status.DoorChiller",
+        "value": "Refrigeration.FridgeFreezer.EnumType.DoorState.Close",
+    },
+]
+
+
+async def _with_fridge_doors(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, made: MockConfigEntry
+) -> None:
+    one = fixture("washer")
+    one["status"] = one["status"] + FRIDGE_DOORS
+    serve(aioclient_mock, [one])
+    with patch("custom_components.homeconnect.HomeConnectStream.start"):
+        await hass.config_entries.async_setup(made.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_each_fridge_door_is_a_door(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A door for each compartment, known by the list its value is in, and
+    not also a plain sensor."""
+    await _with_fridge_doors(hass, aioclient_mock, entry(hass))
+    for name, shown in (
+        ("door_freezer", "on"),
+        ("door_refrigerator", "off"),
+        ("door_chiller", "off"),
+    ):
+        state = hass.states.get(f"binary_sensor.washer_{name}")
+        assert state is not None, name
+        assert state.state == shown
+        assert state.attributes["device_class"] == "door"
+        assert hass.states.get(f"sensor.washer_{name}") is None
+    # The common door is still the one it was.
+    assert state_of(hass, "binary_sensor.washer_door_state") == "off"
+
+
+async def test_a_fridge_door_left_as_a_sensor_is_taken_out(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A fridge set up when its compartment doors were plain sensors keeps
+    them in the registry; the door sensor takes the old one out."""
+    from custom_components.homeconnect.const import DOMAIN
+
+    made = entry(hass)
+    registry = er.async_get(hass)
+    left = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        "BOSCH-WAV28MH0GB-1234567890AB-Refrigeration.Common.Status.Door.Freezer",
+        config_entry=made,
+        suggested_object_id="washer_door_freezer",
+    )
+    # What Home Assistant shows for it at startup, until something claims it.
+    left.write_unavailable_state(hass)
+    assert hass.states.get(left.entity_id) is not None
+    await _with_fridge_doors(hass, aioclient_mock, made)
+    assert registry.async_get(left.entity_id) is None
+    assert hass.states.get(left.entity_id) is None
+    assert state_of(hass, "binary_sensor.washer_door_freezer") == "on"
+
+
+async def test_a_fridge_door_said_late_is_still_a_door(
+    hass: HomeAssistant, washer: MockConfigEntry
+) -> None:
+    """A door may first be said after setup, as it often is when reached
+    locally. It still becomes a door, and the sensor it used to be still
+    goes."""
+    from custom_components.homeconnect.const import DOMAIN
+    from custom_components.homeconnect.events import Event
+
+    haid = "BOSCH-WAV28MH0GB-1234567890AB"
+    registry = er.async_get(hass)
+    left = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{haid}-Refrigeration.Common.Status.Door.Freezer",
+        config_entry=washer,
+        suggested_object_id="washer_door_freezer",
+    )
+    left.write_unavailable_state(hass)
+    assert hass.states.get(left.entity_id) is not None
+    washer.runtime_data.coordinator.apply(
+        Event("STATUS", haid, {"items": [FRIDGE_DOORS[0]]})
+    )
+    await hass.async_block_till_done()
+    assert state_of(hass, "binary_sensor.washer_door_freezer") == "on"
+    assert registry.async_get(left.entity_id) is None
+    assert hass.states.get(left.entity_id) is None
+
+
 async def test_being_reachable_is_its_own_reading(
     hass: HomeAssistant, washer: MockConfigEntry
 ) -> None:

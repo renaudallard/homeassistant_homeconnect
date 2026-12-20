@@ -6,7 +6,7 @@
 //
 // It reads whatever the appliance keeps, the way the app does: every
 // temperature it will let you set as a stepper, and every mode it offers as a
-// switch, with the door warning across the top while a door is open.
+// switch, with the door warning across the top naming whichever door is open.
 //
 // Bundled with the homeconnect integration, which serves this file and adds it
 // as a dashboard resource, so there is no resource to add by hand.
@@ -23,6 +23,12 @@ const leaf = (value) =>
   typeof value === "string" && value.includes(".")
     ? value.split(".").pop()
     : value;
+
+// What the warning calls a door: what is left of its name once the words door
+// and state are taken out, freezer out of Door freezer. The appliance's own
+// door leaves nothing, and is just the door.
+const doorName = (label) =>
+  String(label).replace(/\b(door|state)\b/gi, " ").replace(/\s+/g, " ").trim().toLowerCase();
 
 // A cooling machine is a Home Connect one with settings to hold but no
 // programme to run and no plates to draw. A washer has a programme, a hob has
@@ -82,11 +88,15 @@ class HomeConnectCoolingCard extends HTMLElement {
   _controls(device) {
     const found = { temps: [], modes: [], selects: [], doors: [] };
     const entities = (this._hass && this._hass.entities) || {};
+    const states = (this._hass && this._hass.states) || {};
     if (!device) return found;
     for (const id of Object.keys(entities)) {
       const entity = entities[id];
       if (entity.device_id !== device || entity.platform !== "homeconnect") continue;
-      if (id.startsWith("binary_sensor.") && /_door(_state)?$/.test(id)) {
+      // A door is known by its class, since a fridge has one for each
+      // compartment and each is named after it.
+      const state = states[id];
+      if (id.startsWith("binary_sensor.") && state && state.attributes.device_class === "door") {
         found.doors.push(id);
         continue;
       }
@@ -181,7 +191,7 @@ class HomeConnectCoolingCard extends HTMLElement {
         <div class="title">${escape(title)}</div>
         <div class="door" hidden>
           <span class="dot"><ha-icon icon="mdi:exclamation"></ha-icon></span>
-          <span>Please close the door.</span>
+          <span class="say"></span>
         </div>
         ${temps ? `<div class="temps">${temps}</div>` : ""}
         ${modes ? `<div class="opts-head">Modes</div><div class="opts">${modes}</div>` : ""}
@@ -209,6 +219,15 @@ class HomeConnectCoolingCard extends HTMLElement {
     }
   }
 
+  // Which doors to close, by name where they have one: the fridge's own door
+  // goes unnamed, and only stands alone when no compartment is open.
+  _doorText(open) {
+    const named = [...new Set(open.map((id) => doorName(this._label(id))).filter(Boolean))];
+    if (!named.length) return "Please close the door.";
+    if (named.length === 1) return `Please close the ${named[0]} door.`;
+    return `Please close the ${named.slice(0, -1).join(", ")} and ${named[named.length - 1]} doors.`;
+  }
+
   // Move a temperature one step, kept inside the range the appliance allows.
   _nudge(id, direction) {
     const state = this._hass.states[id];
@@ -228,9 +247,12 @@ class HomeConnectCoolingCard extends HTMLElement {
     const root = this.shadowRoot;
     if (!root || root.querySelector(".note")) return;
 
-    const open = found.doors.some((id) => this._value(id) === "on");
+    const open = found.doors.filter((id) => this._value(id) === "on");
     const door = root.querySelector(".door");
-    if (door) door.hidden = !open;
+    if (door) {
+      door.hidden = !open.length;
+      door.querySelector(".say").textContent = this._doorText(open);
+    }
 
     for (const id of found.temps) {
       const out = root.querySelector(`[data-out="${cssEscape(id)}"]`);

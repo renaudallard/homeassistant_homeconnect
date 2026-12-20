@@ -171,7 +171,7 @@ away on the next look.
 | a number with a range | a number |
 | words, and how long they may be | a text box |
 | a flag it only reports | a binary sensor |
-| the door | a door binary sensor, with locked told from merely shut |
+| a door | a door binary sensor, with locked told from merely shut; a fridge has one for each compartment |
 | whatever it is complaining about | a binary sensor each |
 | the commands it takes | a button each |
 | the programmes it will run | a **Programme** select, with **Start programme** and **Stop programme** |
@@ -341,7 +341,8 @@ The cooling card is for the machines that hold a temperature rather than run a
 programme: a fridge, a freezer, a fridge-freezer. They have no programme and no
 start, so it draws what they do have, a temperature to set for each compartment
 as a stepper and the modes they offer, super and eco and holiday and the child
-lock, as switches, with the door warning across the top while a door is open.
+lock, as switches, with the door warning across the top while a door is open,
+naming the compartment: "Please close the freezer door."
 
     type: custom:homeconnect-cooling-card
 

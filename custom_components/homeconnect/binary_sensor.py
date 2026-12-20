@@ -27,7 +27,7 @@
 """Things about an appliance that are either so or not so.
 
 Anything the appliance reports as true or false becomes one of these, along
-with the door, which it reports as a word but which is a door, and whatever it
+with its doors, which it reports as words but which are doors, and whatever it
 is currently complaining about.
 """
 
@@ -42,12 +42,14 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import names
-from .capability import STATUS, happening, leaf
-from .coordinator import DOOR_STATE, HomeConnectCoordinator
-from .entity import HomeConnectEntity, KeyEntity, follow, statuses
+from .capability import SENSOR, STATUS, happening, leaf
+from .const import DOMAIN
+from .coordinator import HomeConnectCoordinator
+from .entity import HomeConnectEntity, KeyEntity, follow, is_door, statuses
 
 # What the door says when it is open. Locked is a kind of shut, and a machine
 # mid-cycle spends the whole wash saying it.
@@ -71,8 +73,9 @@ def _connections(coordinator: HomeConnectCoordinator) -> Iterator[tuple[str, str
 
 def _doors(coordinator: HomeConnectCoordinator) -> Iterator[tuple[str, str]]:
     for haid, appliance in coordinator.data.items():
-        if DOOR_STATE in appliance.status:
-            yield haid, DOOR_STATE
+        for key, found in appliance.status.items():
+            if is_door(key, found.value):
+                yield haid, key
 
 
 def _flags(coordinator: HomeConnectCoordinator) -> Iterator[tuple[str, str]]:
@@ -111,12 +114,29 @@ class ConnectionSensor(HomeConnectEntity, BinarySensorEntity):
 
 
 class DoorSensor(KeyEntity, BinarySensorEntity):
-    """Whether the door is open."""
+    """Whether a door is open."""
 
     _attr_device_class = BinarySensorDeviceClass.DOOR
 
-    def __init__(self, coordinator: HomeConnectCoordinator, haid: str) -> None:
-        super().__init__(coordinator, haid, DOOR_STATE, STATUS)
+    def __init__(
+        self, coordinator: HomeConnectCoordinator, haid: str, key: str
+    ) -> None:
+        super().__init__(coordinator, haid, key, STATUS)
+
+    async def async_added_to_hass(self) -> None:
+        """Take out the plain sensor a fridge's door used to be.
+
+        Only the common door was a door before, so a fridge set up under the
+        older release keeps a sensor for each compartment's door, which would
+        sit unavailable for good beside this one.
+        """
+        await super().async_added_to_hass()
+        registry = er.async_get(self.hass)
+        stale = registry.async_get_entity_id(
+            SENSOR, DOMAIN, f"{self._haid}-{self._key}"
+        )
+        if stale is not None:
+            registry.async_remove(stale)
 
     @property
     def is_on(self) -> bool | None:
@@ -182,8 +202,8 @@ def _connection(
     return ConnectionSensor(coordinator, haid)
 
 
-def _door(coordinator: HomeConnectCoordinator, haid: str, _key: str) -> DoorSensor:
-    return DoorSensor(coordinator, haid)
+def _door(coordinator: HomeConnectCoordinator, haid: str, key: str) -> DoorSensor:
+    return DoorSensor(coordinator, haid, key)
 
 
 def _flag(coordinator: HomeConnectCoordinator, haid: str, key: str) -> FlagSensor:

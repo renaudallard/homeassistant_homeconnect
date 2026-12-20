@@ -65,7 +65,7 @@ from .capability import (
     platform_for,
 )
 from .const import DOMAIN
-from .coordinator import Appliance, HomeConnectCoordinator
+from .coordinator import DOOR_STATE, Appliance, HomeConnectCoordinator
 from .errors import HomeConnectError
 
 # Keys that say how the appliance is being reached rather than what it is
@@ -87,10 +87,28 @@ DIAGNOSTIC = frozenset(
     }
 )
 
-# Readings with an entity of their own, made somewhere that knows what they
-# mean. The door is a door rather than a word, and one reading is worth one
-# entity, so it is not also made into a plain one here.
-SPOKEN_FOR = frozenset({"BSH.Common.Status.DoorState"})
+# The lists a door is said in: the common one, the one a fridge says each of
+# its compartments in, and an older fridge one that writes Close for Closed.
+DOORS = frozenset(
+    {
+        "BSH.Common.EnumType.DoorState",
+        "Refrigeration.Common.EnumType.Door.States",
+        "Refrigeration.FridgeFreezer.EnumType.DoorState",
+    }
+)
+
+
+def is_door(key: str, value: Any) -> bool:
+    """Whether a reading is a door, which is a door rather than a word.
+
+    A fridge has a door for each compartment, each its own key, so a door is
+    known by the list its value is in. The common door is known by its key
+    too, since a washer has it before it has said anything.
+    """
+    if key == DOOR_STATE:
+        return True
+    return isinstance(value, str) and value.rpartition(".")[0] in DOORS
+
 
 # What the serial number is written into. An appliance id is the brand, the
 # model and the serial run together, and the last of the three is the only
@@ -455,7 +473,9 @@ def statuses(
     """
     for haid, appliance in coordinator.data.items():
         for key, found in appliance.status.items():
-            if found.value is None or key in SPOKEN_FOR:
+            # A door has an entity of its own, and one reading is worth one
+            # entity, so it is not also made into a plain one here.
+            if found.value is None or is_door(key, found.value):
                 continue
             if isinstance(found.value, bool) == wanted_boolean:
                 yield haid, key
