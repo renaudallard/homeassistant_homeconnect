@@ -42,10 +42,12 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
+from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -98,16 +100,30 @@ DOORS = frozenset(
 )
 
 
-def is_door(key: str, value: Any) -> bool:
+def is_door(
+    coordinator: HomeConnectCoordinator, haid: str, key: str, value: Any
+) -> bool:
     """Whether a reading is a door, which is a door rather than a word.
 
     A fridge has a door for each compartment, each its own key, so a door is
     known by the list its value is in. The common door is known by its key
     too, since a washer has it before it has said anything.
+
+    Once a door, always one: a value its list does not name, which a local
+    appliance hands on as a bare number, would otherwise make a plain sensor
+    of it, beside the door or in its place after a restart. The registry is
+    what remembers it.
     """
     if key == DOOR_STATE:
         return True
-    return isinstance(value, str) and value.rpartition(".")[0] in DOORS
+    if isinstance(value, str) and value.rpartition(".")[0] in DOORS:
+        return True
+    registry = er.async_get(coordinator.hass)
+    found = registry.async_get_entity_id(BINARY_SENSOR, DOMAIN, f"{haid}-{key}")
+    held = registry.async_get(found) if found is not None else None
+    return held is not None and held.original_device_class == (
+        BinarySensorDeviceClass.DOOR
+    )
 
 
 # What the serial number is written into. An appliance id is the brand, the
@@ -475,7 +491,7 @@ def statuses(
         for key, found in appliance.status.items():
             # A door has an entity of its own, and one reading is worth one
             # entity, so it is not also made into a plain one here.
-            if found.value is None or is_door(key, found.value):
+            if found.value is None or is_door(coordinator, haid, key, found.value):
                 continue
             if isinstance(found.value, bool) == wanted_boolean:
                 yield haid, key

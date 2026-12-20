@@ -74,7 +74,7 @@ def _connections(coordinator: HomeConnectCoordinator) -> Iterator[tuple[str, str
 def _doors(coordinator: HomeConnectCoordinator) -> Iterator[tuple[str, str]]:
     for haid, appliance in coordinator.data.items():
         for key, found in appliance.status.items():
-            if is_door(key, found.value):
+            if is_door(coordinator, haid, key, found.value):
                 yield haid, key
 
 

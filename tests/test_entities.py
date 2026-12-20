@@ -268,6 +268,51 @@ async def test_a_fridge_door_said_late_is_still_a_door(
     assert hass.states.get(left.entity_id) is None
 
 
+# A door value its list does not name, as a local appliance hands one on.
+UNNAMED_DOOR = {"key": "Refrigeration.Common.Status.Door.Freezer", "value": 7}
+
+
+async def test_a_door_saying_something_unnamed_stays_a_door(
+    hass: HomeAssistant, washer: MockConfigEntry
+) -> None:
+    """A door that goes on to hold a value outside its list is still the
+    door, and is not also made into a plain sensor."""
+    from custom_components.homeconnect.events import Event
+
+    haid = "BOSCH-WAV28MH0GB-1234567890AB"
+    coordinator = washer.runtime_data.coordinator
+    coordinator.apply(Event("STATUS", haid, {"items": [FRIDGE_DOORS[0]]}))
+    await hass.async_block_till_done()
+    coordinator.apply(Event("STATUS", haid, {"items": [UNNAMED_DOOR]}))
+    await hass.async_block_till_done()
+    assert state_of(hass, "binary_sensor.washer_door_freezer") == "unknown"
+    assert hass.states.get("sensor.washer_door_freezer") is None
+    assert er.async_get(hass).async_get("sensor.washer_door_freezer") is None
+
+
+async def test_a_door_is_still_a_door_after_a_restart(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Set up again while the door holds a value outside its list, it is
+    the door it was rather than a plain sensor."""
+    made = entry(hass)
+    await _with_fridge_doors(hass, aioclient_mock, made)
+    assert state_of(hass, "binary_sensor.washer_door_freezer") == "on"
+    await hass.config_entries.async_unload(made.entry_id)
+    await hass.async_block_till_done()
+
+    aioclient_mock.clear_requests()
+    one = fixture("washer")
+    one["status"] = one["status"] + [UNNAMED_DOOR]
+    serve(aioclient_mock, [one])
+    with patch("custom_components.homeconnect.HomeConnectStream.start"):
+        await hass.config_entries.async_setup(made.entry_id)
+        await hass.async_block_till_done()
+    assert state_of(hass, "binary_sensor.washer_door_freezer") == "unknown"
+    assert hass.states.get("sensor.washer_door_freezer") is None
+    assert er.async_get(hass).async_get("sensor.washer_door_freezer") is None
+
+
 async def test_being_reachable_is_its_own_reading(
     hass: HomeAssistant, washer: MockConfigEntry
 ) -> None:
