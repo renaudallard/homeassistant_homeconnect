@@ -533,6 +533,23 @@ async def test_what_is_said_is_read_out_of_either_kind_of_frame(
     assert seen == [{256: 3}, {256: 3}]
 
 
+async def tell(link: HcpLink, resource: str, action: str, data: Any) -> None:
+    """Have the appliance say one thing to the link, as a text frame."""
+    said = json.dumps(
+        {
+            "sID": 1,
+            "msgID": 1,
+            "resource": resource,
+            "version": 1,
+            "action": action,
+            "data": data,
+        }
+    )
+    await link._heard(
+        aiohttp.WSMessage(type=aiohttp.WSMsgType.TEXT, data=said, extra=None)
+    )
+
+
 async def test_what_changed_in_the_description_is_handed_on(
     session: aiohttp.ClientSession,
 ) -> None:
@@ -560,24 +577,54 @@ async def test_what_changed_in_the_description_is_handed_on(
         # And a change saying nothing is not one.
         ("/ro/descriptionChange", "NOTIFY", []),
     ):
-        said = json.dumps(
-            {
-                "sID": 1,
-                "msgID": 1,
-                "resource": resource,
-                "version": 1,
-                "action": action,
-                "data": data,
-            }
-        )
-        await link._heard(
-            aiohttp.WSMessage(type=aiohttp.WSMsgType.TEXT, data=said, extra=None)
-        )
+        await tell(link, resource, action, data)
     assert told == [
         ({0x7267: {"available": True}}, True),
         ({0x0219: {"access": "writeOnly"}}, False),
         ({}, True),
     ]
+
+
+async def test_a_value_said_in_a_description_change_is_a_value(
+    session: aiohttp.ClientSession,
+) -> None:
+    """A fridge has been seen saying its doors inside description changes,
+    and the app reads a value there as one sent to /ro/values. Nought and
+    false are values too, and a change holding no value says nothing of one."""
+    told: list[tuple[dict[int, dict[str, Any]], bool]] = []
+    seen: list[dict[int, Any]] = []
+    link = HcpLink(
+        session,
+        "fridge",
+        KEY,
+        None,
+        seen.append,
+        lambda _c: None,
+        on_described=lambda changes, whole: told.append((changes, whole)),
+    )
+    doors = [
+        {"uid": 0x020F, "value": 0},
+        {"uid": 0x1001, "available": True, "value": 1},
+        {"uid": 0x1000, "value": False},
+        {"uid": 0x2001, "available": False},
+    ]
+    await tell(link, "/ro/descriptionChange", "NOTIFY", doors)
+    await tell(link, "/ro/descriptionChange", "NOTIFY", [{"uid": 0x2001}])
+    await tell(link, "/ro/allDescriptionChanges", "RESPONSE", [doors[0]])
+    assert told == [
+        (
+            {
+                0x020F: {"value": 0},
+                0x1001: {"available": True, "value": 1},
+                0x1000: {"value": False},
+                0x2001: {"available": False},
+            },
+            False,
+        ),
+        ({0x2001: {}}, False),
+        ({0x020F: {"value": 0}}, True),
+    ]
+    assert seen == [{0x020F: 0, 0x1001: 1, 0x1000: False}, {0x020F: 0}]
 
 
 async def test_a_frame_holding_nothing_readable_is_passed_over(
