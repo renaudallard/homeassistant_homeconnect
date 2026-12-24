@@ -479,8 +479,10 @@ which entity it is. A setting the appliance locks for the moment, as the hob
 does with two of its own once connected, stays the same entity and is
 unavailable until it is unlocked. So is one the appliance turns off for the
 moment: a fridge keeps a setpoint in Celsius and another in Fahrenheit for each
-compartment, and only those of the unit it is set to are available. The power
-state is the one setting offered to set even where the file writes it
+compartment, and only those of the unit it is set to are available. Where the
+appliance gives a setting another range than the file does, its own is used:
+the same fridge takes its freezer down to -22 °C, and its file says -21. The
+power state is the one setting offered to set even where the file writes it
 read-only, as some washers and ovens do while taking standby all the same: it
 is available while the appliance says it will take it. Over the cloud a power
 state described that way stays a reading.

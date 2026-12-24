@@ -283,6 +283,60 @@ def test_only_the_setpoint_of_the_unit_in_use_can_be_set() -> None:
     assert _takes(live) == (False, True)
 
 
+def _range(entries: dict[int, iddf.Entry]) -> tuple[Any, Any, Any]:
+    celsius = local.describe(entries).settings[SETPOINT]
+    return celsius.minimum, celsius.maximum, celsius.step
+
+
+def test_a_setting_takes_the_range_the_appliance_gives_it() -> None:
+    """The fridge goes to -22 where its file stops at -21."""
+    learnt = _like_a_fridge()
+    live = local.changed(learnt, {CELSIUS: IN_CELSIUS})
+    assert _range(live) == (-22.0, -14.0, 1.0)
+    # One turned off says nothing of its range, and one end may move alone.
+    live = local.changed(live, {CELSIUS: TURNED_OFF})
+    assert _range(live) == (-22.0, -14.0, 1.0)
+    live = local.changed(live, {CELSIUS: {"max": -15, "stepSize": 0.5}})
+    assert _range(live) == (-22.0, -15.0, 0.5)
+    assert _range(learnt) == (-21.0, -14.0, 1.0)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        {"min": -14, "max": -22},
+        {"min": 0, "max": 0},
+        {"min": "-22", "max": None},
+        {"min": True, "max": [1]},
+        {"min": float("nan"), "max": float("inf")},
+        {"min": -(10**400), "max": 10**400},
+        {"stepSize": 0},
+        {"stepSize": -1},
+    ],
+)
+def test_a_range_that_makes_no_sense_is_not_taken(said: dict[str, Any]) -> None:
+    live = local.changed(_like_a_fridge(), {CELSIUS: said})
+    assert _range(live) == (-21.0, -14.0, 1.0)
+
+
+def test_a_range_given_to_a_setting_without_one_does_not_move_it() -> None:
+    """A washer sends a range with its power state, which is a choice, and one
+    taken by a flag would make a number of the switch."""
+    said = {"available": True, "access": "READWRITE", "min": 0, "max": 3}
+    live = local.changed(ENTRIES, {0x0100: said, 0x0102: said})
+    settings = local.describe(live).settings
+    assert platform_for(settings["BSH.Common.Setting.PowerState"]) is SELECT
+    assert platform_for(settings["BSH.Common.Setting.ChildLock"]) is SWITCH
+    assert live[0x0102].minimum is None
+
+
+def test_the_length_of_a_text_is_not_a_range_to_move() -> None:
+    """A favourite's name has a shortest and a longest, and one cut below the
+    name it holds is a state Home Assistant refuses."""
+    live = local.changed(ENTRIES, {0x010B: {"min": 0, "max": 3}})
+    assert live[0x010B] == ENTRIES[0x010B]
+
+
 def _told_into(told: list[str]) -> local.LocalControl:
     return local.LocalControl(
         cast(HomeAssistant, None),

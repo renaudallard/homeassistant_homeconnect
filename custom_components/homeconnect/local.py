@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -230,6 +231,38 @@ def describe(entries: dict[int, Entry]) -> Described:
 CHANGEABLE = frozenset({"program", "command"})
 
 
+def _bound(said: Any, held: float | None) -> float | None:
+    """One end of a range as a change gives it, or the one held already."""
+    if isinstance(said, bool) or not isinstance(said, (int, float)):
+        return held
+    try:
+        figure = float(said)
+    except OverflowError:
+        return held
+    return figure if math.isfinite(figure) else held
+
+
+def _ranged(entry: Entry, said: dict[str, Any]) -> Entry:
+    """A setting with the range the appliance says it takes now.
+
+    A fridge goes a degree lower than its file says in one compartment and
+    not as low in the other. Only a figure the file gives a range has one to
+    move: having one is part of what decides the entity, and on a text it is
+    how long it may be.
+    """
+    _, carried = content(entry.content) or ("", "")
+    if carried in NOT_A_FIGURE or entry.minimum is None or entry.maximum is None:
+        return entry
+    low = _bound(said.get("min"), entry.minimum)
+    high = _bound(said.get("max"), entry.maximum)
+    if low is None or high is None or low >= high:
+        return entry
+    step = _bound(said.get("stepSize"), entry.step)
+    if step is not None and step <= 0:
+        step = entry.step
+    return replace(entry, minimum=low, maximum=high, step=step)
+
+
 def changed(
     entries: dict[int, Entry], changes: dict[int, dict[str, Any]]
 ) -> dict[int, Entry]:
@@ -237,8 +270,8 @@ def changed(
 
     Only what is on offer moves, and only when the change reads as what the
     description file would have written there. A setting keeps its access and
-    is told whether it can be written now. A number the file never described
-    has nothing to change and is passed over.
+    is told whether it can be written now, and within what range. A number the
+    file never described has nothing to change and is passed over.
     """
     moved = dict(entries)
     for uid, said in changes.items():
@@ -251,7 +284,7 @@ def changed(
             available = entry.available
         if entry.kind == "setting":
             live = access if isinstance(access, str) else entry.live
-            moved[uid] = replace(entry, available=available, live=live)
+            moved[uid] = replace(_ranged(entry, said), available=available, live=live)
         elif entry.kind in CHANGEABLE:
             moved[uid] = replace(
                 entry,
