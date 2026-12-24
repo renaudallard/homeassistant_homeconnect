@@ -148,9 +148,10 @@ class Feature:
     type: str = ""
     access: str = "read"
     # What it says of writing it right now, for an appliance that says so as
-    # it goes. Only one reached directly does; the cloud describes a setting
-    # once. Access stays what decides the entity, so that one does not move
-    # from platform to platform as the appliance locks and unlocks it.
+    # it goes, and none for a setting it does not have at the moment. Only one
+    # reached directly does; the cloud describes a setting once. Access stays
+    # what decides the entity, so that one does not move from platform to
+    # platform as the appliance locks and unlocks it.
     live: str | None = None
     # The values it will take, and what the cloud calls each of them. The
     # cloud translates those names and this does not, so they are worth

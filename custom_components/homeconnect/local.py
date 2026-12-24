@@ -87,6 +87,12 @@ def _feature(entry: Entry, kind: str) -> Feature:
     description file having none, so they read as the keys say.
     """
     named, carried = content(entry.content) or ("", "")
+    live = entry.live or entry.access
+    if kind == SETTING and not entry.available:
+        # One that is not there takes nothing, whatever was last said of
+        # writing it: a fridge turns off the setpoints of the unit it is not
+        # set to without a word about their access.
+        live = "none"
     return Feature(
         key=entry.key,
         kind=kind,
@@ -96,7 +102,7 @@ def _feature(entry: Entry, kind: str) -> Feature:
         or ("Boolean" if not entry.values and entry.minimum is None else ""),
         unit=unit_of(named),
         access=entry.access,
-        live=entry.live or entry.access,
+        live=live,
         values=tuple(entry.values.values()),
         minimum=entry.minimum,
         maximum=entry.maximum,
@@ -219,7 +225,8 @@ def describe(entries: dict[int, Entry]) -> Described:
 # What a change is taken for. A setting or an option keeps what the file says:
 # whether it can be written decides which entity it is, and a hob locks two of
 # its settings once connected, which would make a second entity of each. What
-# a setting is said to take now is kept beside it instead, for availability.
+# a setting is said to take now is kept beside it instead, for availability,
+# and so is whether the appliance has it at the moment.
 CHANGEABLE = frozenset({"program", "command"})
 
 
@@ -228,10 +235,10 @@ def changed(
 ) -> dict[int, Entry]:
     """A description with what the appliance has since said laid over it.
 
-    Only whether a programme or a command is on offer moves, and only when
-    the change reads as what the description file would have written there.
-    A setting keeps its access and is told whether it can be written now. A
-    number the file never described has nothing to change and is passed over.
+    Only what is on offer moves, and only when the change reads as what the
+    description file would have written there. A setting keeps its access and
+    is told whether it can be written now. A number the file never described
+    has nothing to change and is passed over.
     """
     moved = dict(entries)
     for uid, said in changes.items():
@@ -239,16 +246,18 @@ def changed(
         if entry is None:
             continue
         access = said.get("access")
-        if entry.kind == "setting" and isinstance(access, str):
-            moved[uid] = replace(entry, live=access)
-        if entry.kind not in CHANGEABLE:
-            continue
         available = said.get("available")
-        moved[uid] = replace(
-            entry,
-            available=available if isinstance(available, bool) else entry.available,
-            access=access if isinstance(access, str) else entry.access,
-        )
+        if not isinstance(available, bool):
+            available = entry.available
+        if entry.kind == "setting":
+            live = access if isinstance(access, str) else entry.live
+            moved[uid] = replace(entry, available=available, live=live)
+        elif entry.kind in CHANGEABLE:
+            moved[uid] = replace(
+                entry,
+                available=available,
+                access=access if isinstance(access, str) else entry.access,
+            )
     return moved
 
 

@@ -189,7 +189,6 @@ def test_a_setting_or_option_keeps_what_the_file_says() -> None:
     }
     changed = local.changed(entries, changes)
     assert changed[0x0102].access == entries[0x0102].access
-    assert changed[0x0102].available == entries[0x0102].available
     assert changed[FINISH_IN] == entries[FINISH_IN]
     child_lock = local.describe(changed).settings["BSH.Common.Setting.ChildLock"]
     assert platform_for(child_lock) is SWITCH
@@ -207,6 +206,81 @@ def test_a_setting_unlocked_as_it_goes_is_writable_now() -> None:
     child_lock = local.describe(changed).settings["BSH.Common.Setting.ChildLock"]
     assert not child_lock.writable
     assert child_lock.writable_now
+
+
+CELSIUS = 0x2006
+FAHRENHEIT = 0x2025
+SETPOINT = "Refrigeration.Common.Setting.Freezer.SetpointTemperature"
+
+
+def _like_a_fridge() -> dict[int, iddf.Entry]:
+    """What a Bosch fridge writes for its freezer: a setpoint in each unit,
+    the Fahrenheit one unavailable whatever unit it is set to."""
+    celsius = iddf.Entry(
+        CELSIUS,
+        "setting",
+        SETPOINT,
+        access="readWrite",
+        minimum=-21.0,
+        maximum=-14.0,
+        step=1.0,
+        content=0x07,
+    )
+    return {
+        CELSIUS: celsius,
+        FAHRENHEIT: replace(
+            celsius,
+            uid=FAHRENHEIT,
+            key=f"{SETPOINT}Fahrenheit",
+            available=False,
+            minimum=-7.0,
+            maximum=6.0,
+            content=0x08,
+        ),
+    }
+
+
+# The changes that fridge sends as each unit is turned on, as captured.
+IN_CELSIUS = {
+    "parentUID": 0,
+    "available": True,
+    "access": "READWRITE",
+    "min": -22,
+    "max": -14,
+    "stepSize": 1,
+    "value": -18,
+}
+IN_FAHRENHEIT = {**IN_CELSIUS, "min": -7, "max": 6, "value": 0}
+TURNED_OFF = {"parentUID": 0, "available": False}
+
+
+def _takes(entries: dict[int, iddf.Entry]) -> tuple[bool, bool]:
+    """Whether the Celsius and the Fahrenheit setpoint can be set now."""
+    settings = local.describe(entries).settings
+    assert {platform_for(one) for one in settings.values()} == {NUMBER}
+    return (
+        settings[SETPOINT].writable_now,
+        settings[f"{SETPOINT}Fahrenheit"].writable_now,
+    )
+
+
+def test_only_the_setpoint_of_the_unit_in_use_can_be_set() -> None:
+    """A fridge turns one off without a word about its access, so what it
+    last said of that does not keep it on."""
+    learnt = _like_a_fridge()
+    assert _takes(learnt) == (True, False)
+    live = local.changed(learnt, {CELSIUS: TURNED_OFF, FAHRENHEIT: IN_FAHRENHEIT})
+    assert _takes(live) == (False, True)
+    live = local.changed(live, {CELSIUS: IN_CELSIUS})
+    live = local.changed(live, {FAHRENHEIT: TURNED_OFF})
+    assert _takes(live) == (True, False)
+    live = local.changed(live, {CELSIUS: TURNED_OFF})
+    live = local.changed(live, {FAHRENHEIT: IN_FAHRENHEIT})
+    assert _takes(live) == (False, True)
+    # Neither a change of access alone nor nonsense brings one back.
+    live = local.changed(live, {CELSIUS: {"access": "READWRITE"}})
+    live = local.changed(live, {CELSIUS: {"available": "true"}})
+    assert _takes(live) == (False, True)
 
 
 def _told_into(told: list[str]) -> local.LocalControl:

@@ -474,6 +474,30 @@ async def test_a_setting_locked_as_it_goes_is_unavailable_and_stays_put(
     assert state_of(hass, "switch.washer_child_lock") != "unavailable"
 
 
+async def test_a_setting_turned_off_as_it_goes_is_unavailable_until_it_is_back(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """A fridge turns off the setpoints of the unit it is not set to, saying
+    nothing of their access. The entity stays and is only unavailable."""
+    made, _ = talking
+    control = made.runtime_data.coordinator.local
+    assert control is not None
+    lock = "switch.washer_child_lock"
+    on = {"available": True, "access": "READWRITE"}
+    control.described_changes(HAID, {0x0102: on}, whole=True)
+    await hass.async_block_till_done()
+    assert state_of(hass, lock) != "unavailable"
+
+    control.described_changes(HAID, {0x0102: {"available": False}}, whole=False)
+    await hass.async_block_till_done()
+    assert state_of(hass, lock) == "unavailable"
+    assert hass.states.get("binary_sensor.washer_child_lock") is None
+
+    control.described_changes(HAID, {0x0102: on}, whole=False)
+    await hass.async_block_till_done()
+    assert state_of(hass, lock) != "unavailable"
+
+
 async def test_a_power_state_written_read_only_follows_what_it_takes_now(
     hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
 ) -> None:
