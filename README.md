@@ -607,9 +607,10 @@ last page that did load, with the code nowhere. Nor can the sign in be walked
 without a browser to get round that, which is what the captcha in step 2 is
 there to stop.
 
-The refresh token rotates on every renewal, so whatever holds it has to write
-the new one back; the client reports each new pair through a listener for that
-reason. Renewing a token that was issued moments earlier is refused with a 429,
+A renewal hands back a whole pair. The refresh token in it has so far been the
+same one every time, but Home Connect can also give out a new one with each
+renewal, so every pair is reported through a listener and written back to the
+entry. Renewing a token that was issued moments earlier is refused with a 429,
 which is not a failure while the token in hand still works, so it is kept.
 
 The credentials in `const.py` are the production values shipped in the Home

@@ -27,9 +27,8 @@
 """The appliance half of the Home Connect API.
 
 Everything here needs an access token, so the client owns the token pair and
-renews it when it goes stale. Renewal rotates the refresh token, and a caller
-that does not store the new one locks itself out, so the client reports every
-new pair through a listener.
+renews it when it goes stale. It reports every renewed pair through a listener,
+for the caller to store.
 
 The API answers every question with the same envelope: an object with one
 member called data, holding either the thing that was asked for or a list

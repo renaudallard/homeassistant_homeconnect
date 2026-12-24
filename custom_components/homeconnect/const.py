@@ -108,8 +108,8 @@ ENCRYPTION_PATH = "/api/appliance/v2/appliances/{}/encryption-information"
 # the only thing that turns the numbers an appliance speaks in back into keys.
 DESCRIPTION_PATH = "/api/iddf/v1/iddf/{}"
 
-# Config entry keys of our own. The tokens live in the entry because the
-# refresh token rotates on every renewal and has to survive a restart.
+# Config entry keys of our own. The tokens live in the entry because they have
+# to survive a restart.
 # Which way the appliances are reached. The account is what says they exist
 # either way; this decides only where their state is read from and where a
 # change is sent.

@@ -27,9 +27,8 @@
 """Home Connect appliance integration.
 
 An entry owns one Home Connect account and the appliances on it. The token
-pair lives in the entry rather than in memory, because renewing rotates the
-refresh token and a pair that is not written back leaves the account
-unreachable after a restart.
+pair lives in the entry rather than in memory, and a renewed one is written
+back to it, so a restart goes on with the last pair the cloud gave.
 """
 
 from __future__ import annotations

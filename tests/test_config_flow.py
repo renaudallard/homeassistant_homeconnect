@@ -112,8 +112,8 @@ async def test_a_pair_renewed_while_being_proved_is_the_pair_written_down(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
     """A pair handed out with no lifetime is renewed the moment it is used,
-    and proving it uses it. The entry has to hold the pair the cloud holds
-    now, or the refresh token it stores is one the cloud has already spent."""
+    and proving it uses it. The entry has to hold the pair that came back,
+    not the one it replaced."""
     shown = await browser_step(hass)
     aioclient_mock.post(
         TOKEN_URL,

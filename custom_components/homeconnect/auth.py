@@ -314,9 +314,9 @@ async def exchange(
 async def renew(session: aiohttp.ClientSession, tokens: Tokens) -> Tokens:
     """Renew a pair that has expired, or is about to.
 
-    The cloud hands back a new refresh token every time, and a caller that
-    does not store it locks the account out, so the whole pair is returned
-    rather than only the part that changed.
+    The cloud hands back a whole pair. The refresh token in it has so far been
+    the one that was sent, but Home Connect can also give out a new one each
+    time, so it is taken as it comes.
     """
     renewed = await _token_request(
         session,
