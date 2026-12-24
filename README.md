@@ -342,7 +342,9 @@ programme: a fridge, a freezer, a fridge-freezer. They have no programme and no
 start, so it draws what they do have, a temperature to set for each compartment
 as a stepper and the modes they offer, super and eco and holiday and the child
 lock, as switches, with the door warning across the top while a door is open,
-naming the compartment: "Please close the freezer door."
+naming the compartment: "Please close the freezer door." A temperature that is
+unavailable while another is not, such as one in the unit the fridge is not set
+to, is left out.
 
     type: custom:homeconnect-cooling-card
 

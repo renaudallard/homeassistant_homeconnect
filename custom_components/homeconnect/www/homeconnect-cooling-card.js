@@ -105,6 +105,11 @@ class HomeConnectCoolingCard extends HTMLElement {
       else if (id.startsWith("switch.")) found.modes.push(id);
       else if (id.startsWith("select.")) found.selects.push(id);
     }
+    // A fridge keeps a temperature in each unit and turns off the ones it is
+    // not set to. Those are left out, unless none is there at all, which is a
+    // machine that cannot be reached rather than one without temperatures.
+    const there = found.temps.filter((id) => this._value(id) !== "unavailable");
+    if (there.length) found.temps = there;
     for (const key of ["temps", "modes", "selects"]) found[key].sort();
     return found;
   }
