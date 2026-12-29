@@ -1213,8 +1213,8 @@ STRONG = {
 def _venting(coordinator: Any, intensive_access: str) -> str:
     """The one programme there is, standing in for a hood's venting, with
     both fan levels numbered and the intensive one running."""
+    from custom_components.homeconnect.appliance import Model
     from custom_components.homeconnect.capability import OPTION, Reading, feature
-    from custom_components.homeconnect.coordinator import Model
 
     entries = coordinator.local.entries(HAID)
     entries[0xD80C] = iddf.Entry(

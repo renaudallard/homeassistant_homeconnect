@@ -47,8 +47,9 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import names
+from .appliance import OPERATION_STATE
 from .capability import COMMAND_WHEN, leaf
-from .coordinator import ABORT, OPERATION_STATE, HomeConnectCoordinator
+from .coordinator import ABORT, HomeConnectCoordinator
 from .entity import HomeConnectEntity, follow
 from .errors import HomeConnectError
 

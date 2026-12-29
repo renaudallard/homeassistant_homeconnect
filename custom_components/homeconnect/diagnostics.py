@@ -50,9 +50,9 @@ from homeassistant.helpers import device_registry as dr
 
 from . import HomeConnectConfigEntry
 from .api import HomeConnectAccount
+from .appliance import Appliance
 from .capability import Feature, platform_for
 from .const import CLOUD, DOMAIN, LOCAL
-from .coordinator import Appliance
 from .errors import HomeConnectError
 from .http import hidden_id, redact
 from .iddf import files

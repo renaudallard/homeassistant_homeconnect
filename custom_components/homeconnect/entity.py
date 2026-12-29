@@ -54,6 +54,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import names
+from .appliance import DOOR_STATE, Appliance
 from .capability import (
     BINARY_SENSOR,
     DELAYED,
@@ -67,7 +68,7 @@ from .capability import (
     platform_for,
 )
 from .const import DOMAIN
-from .coordinator import DOOR_STATE, Appliance, HomeConnectCoordinator
+from .coordinator import HomeConnectCoordinator
 from .errors import HomeConnectError
 
 # Keys that say how the appliance is being reached rather than what it is

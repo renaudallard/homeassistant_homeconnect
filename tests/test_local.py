@@ -1031,8 +1031,8 @@ OVEN_PROGRAMME = "Cooking.Oven.Program.HeatingMode.HotAir"
 def _oven_with(
     options: dict[str, Any], held: dict[str, Any], program: str = OVEN_PROGRAMME
 ) -> Any:
+    from custom_components.homeconnect.appliance import Appliance, Model
     from custom_components.homeconnect.capability import OPTION, Reading, feature
-    from custom_components.homeconnect.coordinator import Appliance, Model
 
     described = {}
     for key, access in options.items():
@@ -1055,7 +1055,7 @@ def _oven_with(
 
 
 def test_an_oven_says_the_options_again_when_it_starts() -> None:
-    from custom_components.homeconnect.coordinator import carried_options
+    from custom_components.homeconnect.appliance import carried_options
 
     oven = _oven_with(
         {
@@ -1134,12 +1134,12 @@ def test_another_programme_starts_at_its_own_defaults() -> None:
     """A hood starts a programme the moment it is picked, while what it reports
     is still the last programme's. Starting manual venting with the fan off
     because the automatic programme had it off is not what was asked for."""
-    from custom_components.homeconnect.capability import OPTION, Reading, feature
-    from custom_components.homeconnect.coordinator import (
+    from custom_components.homeconnect.appliance import (
         Appliance,
         Model,
         carried_options,
     )
+    from custom_components.homeconnect.capability import OPTION, Reading, feature
 
     level = "Cooking.Common.Option.Hood.VentingLevel"
     stages = [

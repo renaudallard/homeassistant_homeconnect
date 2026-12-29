@@ -45,13 +45,13 @@ from pytest_homeassistant_custom_component.common import async_fire_time_changed
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.homeconnect import _forget_what_moved
+from custom_components.homeconnect.appliance import Model
 from custom_components.homeconnect.const import DOMAIN
 from custom_components.homeconnect.coordinator import (
     SCAN_INTERVAL,
     SCAN_INTERVAL_STREAMING,
     SETTLE,
     HomeConnectCoordinator,
-    Model,
 )
 from custom_components.homeconnect.entity import options
 from custom_components.homeconnect.events import Event
@@ -169,8 +169,6 @@ async def test_a_kept_description_reads_back_as_what_it_described(
     coordinator = made.runtime_data.coordinator
     written = coordinator.data[HAID].model.as_stored()
 
-    from custom_components.homeconnect.coordinator import Model
-
     read = Model.from_stored(written)
     assert read is not None
     power = read.settings["BSH.Common.Setting.PowerState"]
@@ -183,8 +181,6 @@ async def test_a_kept_description_reads_back_as_what_it_described(
 async def test_a_description_that_no_longer_reads_is_thrown_away(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
-    from custom_components.homeconnect.coordinator import Model
-
     assert Model.from_stored({"settings": "not a mapping"}) is None
     assert Model.from_stored("nonsense") is None
     assert Model.from_stored({"settings": {}, "commands": []}) is None
