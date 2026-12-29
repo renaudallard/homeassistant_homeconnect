@@ -30,7 +30,7 @@
           "transport": "Comment atteindre les appareils"
         },
         "data_description": {
-          "transport": "Le contrôle local exige que chaque appareil soit sur le même réseau que Home Assistant et qu'il s'y annonce. En choisissant « si possible », un appareil injoignable directement passe plutôt par le cloud."
+          "transport": "Le contrôle local exige que chaque appareil soit sur le même réseau que Home Assistant et qu'il s'y annonce, ou que son adresse soit indiquée dans les options de l'entrée. En choisissant « si possible », un appareil injoignable directement passe plutôt par le cloud."
         }
       }
     },
@@ -50,18 +50,27 @@
   "options": {
     "step": {
       "init": {
-        "title": "Appareils laissés sur le cloud",
-        "description": "Avec \"Directement vers les appareils si possible, par le cloud pour les autres\", un appareil qui a une clé et qui a été trouvé sur le réseau est atteint directement. Un appareil choisi ici passe par le cloud à la place, et les autres restent tels quels.",
+        "title": "Comment atteindre chaque appareil",
+        "description": "La reconfiguration de l'entrée décide de la façon d'atteindre les appareils dans leur ensemble. Ici, l'un d'eux peut être traité différemment. L'intégration est rechargée à l'enregistrement.",
         "data": {
           "on_the_cloud": "Par le cloud"
         },
         "data_description": {
-          "on_the_cloud": "Pour un appareil qui fonctionne mal quand il est atteint directement. L'intégration est rechargée à l'enregistrement."
+          "on_the_cloud": "Pour un appareil qui fonctionne mal quand il est atteint directement. Un appareil choisi ici passe par le cloud à la place, et les autres restent tels quels."
+        },
+        "sections": {
+          "hosts": {
+            "name": "Adresses",
+            "description": "Les appareils sont normalement trouvés automatiquement, ce qui ne fonctionne pas pour un appareil situé sur un autre réseau que Home Assistant. Indiquez ici l'adresse IP ou le nom d'hôte de cet appareil : il sera utilisé à la place de ce que l'appareil annonce. En cas d'erreur, l'appareil est indisponible jusqu'à ce qu'elle soit corrigée. Un appareil dont le champ reste vide est recherché comme d'habitude."
+          }
         }
       }
     },
+    "error": {
+      "invalid_host": "« {host} » ne peut pas être utilisé comme adresse de {name}. Indiquez uniquement une adresse IP ou un nom d'hôte, sans port."
+    },
     "abort": {
-      "only_where_possible": "Seul \"Directement vers les appareils si possible, par le cloud pour les autres\" a un cloud sur lequel laisser un appareil. Reconfigurez d'abord l'entrée sur ce choix."
+      "only_directly": "Tous les appareils passent par le cloud, il n'y a donc rien à régler ici. Reconfigurez d'abord l'entrée pour atteindre directement les appareils."
     }
   },
   "issues": {

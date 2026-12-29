@@ -123,6 +123,9 @@ MIXED = "mixed"
 # them directly, by id. Kept in the entry's options rather than its data,
 # which the diagnostics print.
 CONF_ON_THE_CLOUD = "on_the_cloud"
+# Where an appliance is, by id, for one that is never heard announcing
+# itself. In the options for the same reason.
+CONF_HOSTS = "hosts"
 
 CONF_ACCESS_TOKEN = "access_token"
 CONF_REFRESH_TOKEN = "refresh_token"

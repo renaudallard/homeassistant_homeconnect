@@ -30,7 +30,7 @@
           "transport": "Come raggiungere gli elettrodomestici"
         },
         "data_description": {
-          "transport": "Il controllo locale richiede che ogni elettrodomestico sia sulla stessa rete di Home Assistant e che si annunci su di essa. Scegliendo \"dove possibile\", un elettrodomestico non raggiungibile direttamente passa invece dal cloud."
+          "transport": "Il controllo locale richiede che ogni elettrodomestico sia sulla stessa rete di Home Assistant e che si annunci su di essa, oppure che il suo indirizzo sia indicato nelle opzioni della voce. Scegliendo \"dove possibile\", un elettrodomestico non raggiungibile direttamente passa invece dal cloud."
         }
       }
     },
@@ -50,18 +50,27 @@
   "options": {
     "step": {
       "init": {
-        "title": "Elettrodomestici lasciati sul cloud",
-        "description": "Con \"Direttamente agli elettrodomestici dove possibile, tramite il cloud per gli altri\", un elettrodomestico che ha una chiave ed è stato trovato sulla rete viene raggiunto direttamente. Uno scelto qui passa invece dal cloud, e gli altri restano come sono.",
+        "title": "Come raggiungere ogni elettrodomestico",
+        "description": "Riconfigurando la voce si decide come raggiungere gli elettrodomestici nel loro insieme. Qui uno di essi può essere trattato in modo diverso. L'integrazione viene ricaricata al salvataggio.",
         "data": {
           "on_the_cloud": "Tramite il cloud"
         },
         "data_description": {
-          "on_the_cloud": "Per un elettrodomestico che non funziona bene quando è raggiunto direttamente. L'integrazione viene ricaricata al salvataggio."
+          "on_the_cloud": "Per un elettrodomestico che non funziona bene quando è raggiunto direttamente. Uno scelto qui passa invece dal cloud, e gli altri restano come sono."
+        },
+        "sections": {
+          "hosts": {
+            "name": "Indirizzi",
+            "description": "Di solito gli elettrodomestici vengono trovati automaticamente, ma questo non funziona per uno che si trova su una rete diversa da quella di Home Assistant. Indica qui l'indirizzo IP o il nome host di quell'elettrodomestico: verrà usato al posto di ciò che l'elettrodomestico annuncia. Se è sbagliato, l'elettrodomestico non è disponibile finché non viene corretto. Un elettrodomestico il cui campo resta vuoto viene cercato come al solito."
+          }
         }
       }
     },
+    "error": {
+      "invalid_host": "\"{host}\" non può essere usato come indirizzo di {name}. Indica solo un indirizzo IP o un nome host, senza porta."
+    },
     "abort": {
-      "only_where_possible": "Solo \"Direttamente agli elettrodomestici dove possibile, tramite il cloud per gli altri\" ha un cloud su cui lasciare un elettrodomestico. Riconfigura prima la voce su questa scelta."
+      "only_directly": "Tutti gli elettrodomestici passano dal cloud, quindi qui non c'è nulla da impostare. Riconfigura prima la voce per raggiungere direttamente gli elettrodomestici."
     }
   },
   "issues": {

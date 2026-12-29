@@ -30,7 +30,7 @@
           "transport": "Cómo llegar a los aparatos"
         },
         "data_description": {
-          "transport": "El control local requiere que cada aparato esté en la misma red que Home Assistant y que se anuncie en ella. Eligiendo «donde sea posible», un aparato al que no se puede llegar directamente pasa por la nube."
+          "transport": "El control local requiere que cada aparato esté en la misma red que Home Assistant y que se anuncie en ella, o que su dirección esté indicada en las opciones de la entrada. Eligiendo «donde sea posible», un aparato al que no se puede llegar directamente pasa por la nube."
         }
       }
     },
@@ -50,18 +50,27 @@
   "options": {
     "step": {
       "init": {
-        "title": "Aparatos que se quedan en la nube",
-        "description": "Con \"Directamente a los aparatos donde sea posible, a través de la nube para el resto\", un aparato con clave que se ha encontrado en la red se alcanza directamente. Uno elegido aquí pasa por la nube, y los demás se quedan como están.",
+        "title": "Cómo llegar a cada aparato",
+        "description": "Al reconfigurar la entrada se decide cómo llegar a los aparatos en conjunto. Aquí se puede tratar uno de ellos de forma diferente. La integración se vuelve a cargar al guardar.",
         "data": {
           "on_the_cloud": "A través de la nube"
         },
         "data_description": {
-          "on_the_cloud": "Para un aparato que no funciona bien cuando se alcanza directamente. La integración se vuelve a cargar al guardar."
+          "on_the_cloud": "Para un aparato que no funciona bien cuando se alcanza directamente. Uno elegido aquí pasa por la nube, y los demás se quedan como están."
+        },
+        "sections": {
+          "hosts": {
+            "name": "Direcciones",
+            "description": "Normalmente los aparatos se encuentran automáticamente, pero eso no funciona con uno que está en una red distinta a la de Home Assistant. Indica aquí la dirección IP o el nombre de host de ese aparato y se usará en lugar de lo que el aparato anuncie. Si el dato es incorrecto, el aparato no estará disponible hasta que se corrija. Un aparato cuyo campo se deja vacío se busca como de costumbre."
+          }
         }
       }
     },
+    "error": {
+      "invalid_host": "No se puede usar «{host}» como dirección de {name}. Indica solo una dirección IP o un nombre de host, sin puerto."
+    },
     "abort": {
-      "only_where_possible": "Solo \"Directamente a los aparatos donde sea posible, a través de la nube para el resto\" tiene una nube en la que dejar un aparato. Reconfigura primero la entrada a esa opción."
+      "only_directly": "Todos los aparatos pasan por la nube, así que aquí no hay nada que configurar. Reconfigura primero la entrada para llegar directamente a los aparatos."
     }
   },
   "issues": {

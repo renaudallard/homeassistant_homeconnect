@@ -76,9 +76,25 @@ def test_every_step_the_flow_shows_has_text() -> None:
 
 
 def test_every_error_the_flow_reports_has_text() -> None:
-    flow = (COMPONENT / "config_flow.py").read_text()
-    reported = set(re.findall(r'errors\["base"\] = "([a-z_]+)"', flow))
-    assert reported <= set(STRINGS["config"]["error"])
+    for flow, name in ((CONFIG, "config"), (OPTIONS, "options")):
+        reported = set(re.findall(r'errors\[[^]]+\] = "([a-z_]+)"', flow))
+        assert reported, name
+        assert reported <= set(STRINGS[name]["error"])
+
+
+def test_the_options_have_every_text_in_every_language() -> None:
+    """One missing shows in English, and one that lost a placeholder no longer
+    says which appliance it is about."""
+
+    def texts(strings: dict[str, Any]) -> dict[str, set[str]]:
+        return {
+            where: set(re.findall(r"\{([a-z_]+)\}", text))
+            for where, text in _leaves(strings["options"])
+        }
+
+    for translation in (COMPONENT / "translations").glob("*.json"):
+        translated = json.loads(translation.read_text())
+        assert texts(translated) == texts(STRINGS), translation.name
 
 
 def test_every_reason_the_flow_gives_up_for_has_text() -> None:

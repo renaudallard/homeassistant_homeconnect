@@ -44,12 +44,19 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.homeconnect import iddf, local
-from custom_components.homeconnect.const import CONF_TRANSPORT, DOMAIN, LOCAL, MIXED
+from custom_components.homeconnect.const import (
+    CLOUD,
+    CONF_TRANSPORT,
+    DOMAIN,
+    LOCAL,
+    MIXED,
+)
 from custom_components.homeconnect.errors import HomeConnectConnectionError
 from custom_components.homeconnect.events import Event
 from custom_components.homeconnect.http import issue_id
@@ -455,8 +462,10 @@ async def test_an_appliance_kept_on_the_cloud_is_reached_that_way(
         assert schema is not None
         offered = schema.schema["on_the_cloud"].config["options"]
         assert {one["label"] for one in offered} == {"Washer", "Oven"}
+        # An address given as well does not bring it back.
         done = await hass.config_entries.options.async_configure(
-            flow["flow_id"], {"on_the_cloud": [WASHER]}
+            flow["flow_id"],
+            {"on_the_cloud": [WASHER], "hosts": {"Washer": "192.0.2.9"}},
         )
         await hass.async_block_till_done()
     assert done["type"] is FlowResultType.CREATE_ENTRY
@@ -478,14 +487,229 @@ async def test_an_appliance_kept_on_the_cloud_is_reached_that_way(
     assert made == []
 
 
-async def test_only_mixed_has_appliances_to_keep_on_the_cloud(
+async def _configure(
+    hass: HomeAssistant, made: MockConfigEntry, given: dict[str, Any]
+) -> dict[str, local.Where]:
+    """Save the options, and say what was opened where once it is back up."""
+    opened: dict[str, local.Where] = {}
+
+    def making(_self: Any, haid: str, _known: Any, where: local.Where) -> Quiet:
+        assert haid not in opened
+        opened[haid] = where
+        return Quiet()
+
+    with _standing_in(), patch.object(local.LocalControl, "_make", making):
+        flow = await hass.config_entries.options.async_init(made.entry_id)
+        done = await hass.config_entries.options.async_configure(flow["flow_id"], given)
+        await hass.async_block_till_done()
+    assert done["type"] is FlowResultType.CREATE_ENTRY
+    assert made.state is ConfigEntryState.LOADED
+    return opened
+
+
+async def _suggested(hass: HomeAssistant, made: MockConfigEntry) -> dict[str, Any]:
+    """The addresses the form opens with, by the name of each field."""
+    flow = await hass.config_entries.options.async_init(made.entry_id)
+    schema = flow["data_schema"]
+    assert schema is not None
+    hass.config_entries.options.async_abort(flow["flow_id"])
+    return {
+        str(name): (name.description or {}).get("suggested_value")
+        for name in schema.schema["hosts"].schema.schema
+    }
+
+
+async def test_local_has_addresses_to_give_and_no_cloud_to_keep_one_on(
     hass: HomeAssistant,
     aioclient_mock: AiohttpClientMocker,
     hass_storage: dict[str, Any],
 ) -> None:
-    """Local never sends an appliance through the cloud, and the cloud has
-    nothing else to send it through."""
-    made = await _set_up(hass, aioclient_mock, hass_storage, LOCAL)
+    """Local never sends an appliance through the cloud. What was chosen while
+    the entry was mixed is kept for when it is again."""
+    made = await _set_up(hass, aioclient_mock, hass_storage, LOCAL, placed=False)
+    hass.config_entries.async_update_entry(made, options={"on_the_cloud": [OVEN]})
+    flow = await hass.config_entries.options.async_init(made.entry_id)
+    assert flow["type"] is FlowResultType.FORM
+    schema = flow["data_schema"]
+    assert schema is not None
+    assert set(schema.schema) == {"hosts"}
+    hass.config_entries.options.async_abort(flow["flow_id"])
+
+    opened = await _configure(hass, made, {"hosts": {"Washer": "washer.lan"}})
+    assert opened == {WASHER: local.Where("washer.lan")}
+    assert made.options == {"on_the_cloud": [OVEN], "hosts": {WASHER: "washer.lan"}}
+
+
+async def test_the_cloud_has_nothing_to_set_for_one_appliance(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    hass_storage: dict[str, Any],
+) -> None:
+    made = await _set_up(hass, aioclient_mock, hass_storage, CLOUD, placed=False)
     flow = await hass.config_entries.options.async_init(made.entry_id)
     assert flow["type"] is FlowResultType.ABORT
-    assert flow["reason"] == "only_where_possible"
+    assert flow["reason"] == "only_directly"
+
+
+async def test_an_address_given_reaches_one_never_found(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    hass_storage: dict[str, Any],
+) -> None:
+    """An announcement does not cross from one network to another, so an
+    appliance on another one stays on the cloud until it is given an address,
+    and goes back there once the address is taken away."""
+    made = await _set_up(hass, aioclient_mock, hass_storage, MIXED, placed=False)
+    assert state_of(hass, "sensor.washer_transport") == "cloud"
+
+    # The oven has no key, so an address for it changes nothing.
+    opened = await _configure(
+        hass, made, {"hosts": {"Washer": " 192.0.2.9 ", "Oven": "192.0.2.8"}}
+    )
+    assert opened == {WASHER: local.Where("192.0.2.9")}
+    assert state_of(hass, "sensor.washer_transport") == "local"
+    assert state_of(hass, "sensor.oven_transport") == "cloud"
+    assert await _suggested(hass, made) == {"Oven": "192.0.2.8", "Washer": "192.0.2.9"}
+
+    # An empty field is no address, the same as one left out.
+    assert await _configure(hass, made, {"hosts": {"Washer": " "}}) == {}
+    assert made.options["hosts"] == {}
+    assert state_of(hass, "sensor.washer_transport") == "cloud"
+
+
+async def test_an_address_given_stands_whatever_the_appliance_announces(
+    hass: HomeAssistant, mixed: MockConfigEntry, hass_storage: dict[str, Any]
+) -> None:
+    opened = await _configure(hass, mixed, {"hosts": {"Washer": "fd00::9"}})
+    assert opened == {WASHER: local.Where("fd00::9")}
+
+    control = mixed.runtime_data.local
+    assert control is not None
+    held = control._links[WASHER]
+    moved = local.Where("192.0.2.77", 443)
+    reloaded: list[str] = []
+    with (
+        patch.object(control._finder, "where", lambda _haid: moved),
+        patch.object(control, "_make", lambda *_a: Quiet()),
+        patch.object(hass.config_entries, "async_schedule_reload", reloaded.append),
+    ):
+        control._look_again()
+        await hass.async_block_till_done()
+    assert control._links[WASHER] is held
+    assert control._known[WASHER].where == SEEN
+    assert reloaded == []
+
+    # Where it was found is kept apart, and is what it goes back to.
+    stored = hass_storage[f"{DOMAIN}.{mixed.entry_id}.local"]["data"][WASHER]
+    assert stored["host"] == SEEN.host
+    assert await _configure(hass, mixed, {"hosts": {}}) == {WASHER: SEEN}
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["http://192.0.2.9", "192.0.2.9:443", "[fd00::9]", "192.0.2", "my washer", "a/b"],
+)
+async def test_what_is_not_an_address_is_refused(
+    hass: HomeAssistant, mixed: MockConfigEntry, host: str
+) -> None:
+    """The form comes back as it was filled in, saying which one it is."""
+    options = hass.config_entries.options
+    flow = await options.async_init(mixed.entry_id)
+    again = await options.async_configure(
+        flow["flow_id"],
+        {"on_the_cloud": [OVEN], "hosts": {"Oven": "192.0.2.8", "Washer": host}},
+    )
+    assert again["type"] is FlowResultType.FORM
+    assert again["errors"] == {"hosts": "invalid_host"}
+    assert again["description_placeholders"] == {"name": "Washer", "host": host}
+    schema = again["data_schema"]
+    assert schema is not None
+    typed = {str(key): key.description for key in schema.schema["hosts"].schema.schema}
+    assert typed == {
+        "Oven": {"suggested_value": "192.0.2.8"},
+        "Washer": {"suggested_value": host},
+    }
+    chosen = next(key for key in schema.schema if key == "on_the_cloud")
+    assert chosen.description == {"suggested_value": [OVEN]}
+    assert mixed.options == {}
+
+    with _standing_in():
+        done = await options.async_configure(
+            flow["flow_id"], {"hosts": {"Washer": "192.0.2.9"}}
+        )
+        await hass.async_block_till_done()
+    assert done["type"] is FlowResultType.CREATE_ENTRY
+    assert mixed.options == {"on_the_cloud": [], "hosts": {WASHER: "192.0.2.9"}}
+
+
+async def test_one_gone_from_the_account_is_not_put_back_on_the_form(
+    hass: HomeAssistant, mixed: MockConfigEntry
+) -> None:
+    """The form no longer offers it, so it would be refused when sent back."""
+    hass.config_entries.async_update_entry(
+        mixed,
+        options={"on_the_cloud": ["GONE", OVEN], "hosts": {"GONE": "192.0.2.7"}},
+    )
+    flow = await hass.config_entries.options.async_init(mixed.entry_id)
+    schema = flow["data_schema"]
+    assert schema is not None
+    chosen = next(key for key in schema.schema if key == "on_the_cloud")
+    assert chosen.description == {"suggested_value": [OVEN]}
+    hass.config_entries.options.async_abort(flow["flow_id"])
+    assert await _suggested(hass, mixed) == {"Oven": None, "Washer": None}
+
+    await _configure(hass, mixed, {"on_the_cloud": [OVEN], "hosts": {}})
+    assert mixed.options == {"on_the_cloud": [OVEN], "hosts": {}}
+
+
+async def test_an_address_goes_to_the_appliance_it_was_typed_for(
+    hass: HomeAssistant, mixed: MockConfigEntry
+) -> None:
+    """The fields go by the names of the appliances, and two of them can have
+    the same one, or a new one by the time the form is sent."""
+    registry = dr.async_get(hass)
+    devices = {
+        haid: device.id
+        for device in dr.async_entries_for_config_entry(registry, mixed.entry_id)
+        for _domain, haid in device.identifiers
+    }
+    for device_id in devices.values():
+        registry.async_update_device(device_id, name_by_user="Kitchen")
+    options = hass.config_entries.options
+    flow = await options.async_init(mixed.entry_id)
+    registry.async_update_device(devices[WASHER], name_by_user="Laundry")
+    with _standing_in():
+        await options.async_configure(
+            flow["flow_id"],
+            {
+                "hosts": {
+                    f"Kitchen ({OVEN})": "192.0.2.8",
+                    f"Kitchen ({WASHER})": "192.0.2.9",
+                }
+            },
+        )
+        await hass.async_block_till_done()
+    assert mixed.options["hosts"] == {OVEN: "192.0.2.8", WASHER: "192.0.2.9"}
+    assert await _suggested(hass, mixed) == {
+        "Kitchen": "192.0.2.8",
+        "Laundry": "192.0.2.9",
+    }
+
+
+@pytest.mark.parametrize(
+    ("iv", "host", "url"),
+    [
+        (None, "192.0.2.9", "wss://192.0.2.9:443/homeconnect"),
+        (None, "fd00::9", "wss://[fd00::9]:443/homeconnect"),
+        ("AAAAAAAAAAAAAAAAAAAAAA", "oven.lan", "ws://oven.lan:80/homeconnect"),
+    ],
+)
+async def test_an_address_given_is_opened_on_the_usual_port(
+    hass: HomeAssistant, mixed: MockConfigEntry, iv: str | None, host: str, url: str
+) -> None:
+    """An appliance names its port when it announces itself, and nobody else
+    does, so it goes by which of the two sorts the appliance is."""
+    control = mixed.runtime_data.local
+    assert control is not None
+    known = local.Known(key="AAAA", iv=iv, entries={})
+    assert control._make(WASHER, known, local.Where(host)).url == url

@@ -30,7 +30,7 @@
           "transport": "Wie die Geräte erreicht werden"
         },
         "data_description": {
-          "transport": "Die lokale Steuerung erfordert, dass jedes Gerät im selben Netzwerk wie Home Assistant ist und sich darin ankündigt. Mit „wo möglich“ läuft ein Gerät, das nicht direkt erreichbar ist, stattdessen über die Cloud."
+          "transport": "Die lokale Steuerung erfordert, dass jedes Gerät im selben Netzwerk wie Home Assistant ist und sich darin ankündigt oder dass seine Adresse in den Optionen des Eintrags angegeben ist. Mit „wo möglich“ läuft ein Gerät, das nicht direkt erreichbar ist, stattdessen über die Cloud."
         }
       }
     },
@@ -50,18 +50,27 @@
   "options": {
     "step": {
       "init": {
-        "title": "Geräte, die über die Cloud bleiben",
-        "description": "Mit \"Direkt zu den Geräten, wo möglich, sonst über die Cloud\" wird ein Gerät, für das es einen Schlüssel gibt und das im Netzwerk gefunden wurde, direkt erreicht. Ein hier gewähltes Gerät geht stattdessen über die Cloud, die anderen bleiben, wie sie sind.",
+        "title": "Wie jedes Gerät erreicht wird",
+        "description": "Wie die Geräte insgesamt erreicht werden, wird durch Neukonfigurieren des Eintrags festgelegt. Hier kann ein einzelnes Gerät anders behandelt werden. Die Integration wird beim Speichern neu geladen.",
         "data": {
           "on_the_cloud": "Über die Cloud"
         },
         "data_description": {
-          "on_the_cloud": "Für ein Gerät, das sich bei direkter Verbindung nicht richtig verhält. Die Integration wird beim Speichern neu geladen."
+          "on_the_cloud": "Für ein Gerät, das sich bei direkter Verbindung nicht richtig verhält. Ein hier gewähltes Gerät geht stattdessen über die Cloud, die anderen bleiben, wie sie sind."
+        },
+        "sections": {
+          "hosts": {
+            "name": "Adressen",
+            "description": "Geräte werden normalerweise automatisch gefunden. Bei einem Gerät, das in einem anderen Netzwerk als Home Assistant ist, funktioniert das nicht. Gib hier dessen IP-Adresse oder Hostnamen an, dann wird diese Angabe statt der vom Gerät angekündigten Adresse verwendet. Ist sie falsch, ist das Gerät nicht verfügbar, bis sie korrigiert wird. Ein Gerät, dessen Feld leer bleibt, wird wie gewohnt gesucht."
+          }
         }
       }
     },
+    "error": {
+      "invalid_host": "„{host}“ kann nicht als Adresse für {name} verwendet werden. Gib nur eine IP-Adresse oder einen Hostnamen an, ohne Port."
+    },
     "abort": {
-      "only_where_possible": "Nur \"Direkt zu den Geräten, wo möglich, sonst über die Cloud\" hat eine Cloud, über die ein Gerät laufen kann. Stelle den Eintrag zuerst darauf um."
+      "only_directly": "Alle Geräte laufen über die Cloud, daher gibt es hier nichts einzustellen. Konfiguriere den Eintrag zuerst so um, dass die Geräte direkt erreicht werden."
     }
   },
   "issues": {

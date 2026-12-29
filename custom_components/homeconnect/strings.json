@@ -30,7 +30,7 @@
           "transport": "How to reach the appliances"
         },
         "data_description": {
-          "transport": "Local control needs each appliance to be on the same network as Home Assistant and to be announcing itself on it. Choosing \"where possible\" sends an appliance that can't be reached directly through the cloud instead."
+          "transport": "Local control needs each appliance to be on the same network as Home Assistant and to be announcing itself on it, or to have its address set in the entry's options. Choosing \"where possible\" sends an appliance that can't be reached directly through the cloud instead."
         }
       }
     },
@@ -50,18 +50,27 @@
   "options": {
     "step": {
       "init": {
-        "title": "Appliances kept on the cloud",
-        "description": "Set to \"Straight to the appliances where possible, the cloud for the rest\", an appliance with a key that has been found on the network is reached directly. One chosen here goes through the cloud instead, and the others stay as they are.",
+        "title": "How each appliance is reached",
+        "description": "Reconfiguring the entry decides how the appliances are reached as a whole. Here one of them can be treated differently. The integration is loaded again when this is saved.",
         "data": {
           "on_the_cloud": "Through the cloud"
         },
         "data_description": {
-          "on_the_cloud": "For an appliance that misbehaves when reached directly. The integration is loaded again when this is saved."
+          "on_the_cloud": "For an appliance that misbehaves when reached directly. One chosen here goes through the cloud instead, and the others stay as they are."
+        },
+        "sections": {
+          "hosts": {
+            "name": "Addresses",
+            "description": "Appliances are normally found automatically, which does not work for one on another network than Home Assistant. Give the IP address or host name of that one here, and it is used instead of what the appliance announces. With a wrong one the appliance is unavailable until it is corrected. An appliance left empty is looked for as usual."
+          }
         }
       }
     },
+    "error": {
+      "invalid_host": "\"{host}\" can't be used as the address of {name}. Give only an IP address or a host name, with no port."
+    },
     "abort": {
-      "only_where_possible": "Only \"Straight to the appliances where possible, the cloud for the rest\" has a cloud to keep an appliance on. Reconfigure the entry to that first."
+      "only_directly": "Every appliance goes through the cloud, so there is nothing to set here. Reconfigure the entry to reach the appliances directly first."
     }
   },
   "issues": {

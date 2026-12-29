@@ -57,6 +57,7 @@ from .capability import DELAYED, GATHERED, platform_for
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_EXPIRES_AT,
+    CONF_HOSTS,
     CONF_ON_THE_CLOUD,
     CONF_REFRESH_TOKEN,
     CONF_TRANSPORT,
@@ -203,6 +204,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HomeConnectConfigEntry) 
             coordinator.set_talking,
             identity,
             coordinator.described_locally,
+            entry.options.get(CONF_HOSTS),
         )
         await local.load()
         failed = await _learn(api, local)

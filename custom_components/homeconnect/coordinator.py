@@ -360,10 +360,10 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         """Whether this appliance is read and set over the local network.
 
         Set to local, every appliance is, and one that could not be learnt
-        stays unavailable. Set to mixed, only the ones learnt and found on
-        the network before are, and the rest go through the cloud. Which is
-        which is settled when the entry sets up, not by whether an appliance
-        is answering at the moment.
+        stays unavailable. Set to mixed, only the ones learnt whose address is
+        known are, found on the network before or given by the user, and the
+        rest go through the cloud. Which is which is settled when the entry
+        sets up, not by whether an appliance is answering at the moment.
         """
         if self.local is None:
             return False

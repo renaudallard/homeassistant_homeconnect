@@ -391,21 +391,33 @@ Straight to the appliances reaches every one directly, and never sends one
 through the cloud: one that can't be learnt stays unavailable with a repair
 saying why, and the others work as usual. Straight to the appliances where
 possible reaches directly the ones that have been learnt and found on the
-network, and the rest through the cloud, so an appliance with no key for local
-control, or one Home Assistant can't see on the network, keeps working. That
-last one is what a new account starts on. An appliance on the cloud that turns
-up on the network is taken over by the integration setting itself up again, so
-no appliance is ever fed both ways at once. Otherwise which way each appliance
-went is settled when the entry sets up, not by whether it happens to be
-answering: one reached directly that drops off the network stays unavailable
-rather than switching over. Mixed runs the cloud's event stream for the
-appliances on the cloud and ignores what it says about the others.
+network, or given an address, and the rest through the cloud, so an appliance
+with no key for local control, or one Home Assistant can't see on the network,
+keeps working. That last one is what a new account starts on. An appliance on
+the cloud that turns up on the network is taken over by the integration setting
+itself up again, so no appliance is ever fed both ways at once. Otherwise which
+way each appliance went is settled when the entry sets up, not by whether it
+happens to be answering: one reached directly that drops off the network stays
+unavailable rather than switching over. Mixed runs the cloud's event stream for
+the appliances on the cloud and ignores what it says about the others.
 
 An appliance that can be reached directly but misbehaves there can be kept on
 the cloud while the others stay local: the entry's **Configure** lists the
 account's appliances, and the ones ticked go through the cloud whether they
 are found on the network or not. Saving it loads the integration again. Only
 mixed has this, since local never sends an appliance through the cloud.
+
+The same **Configure** takes an address for each appliance, for one whose
+announcement never reaches Home Assistant, as when it is on another VLAN. Give
+an IP address or a host name, with no port: Home Assistant has to be able to
+reach it there on port 443, or 80 for the older sort. The address is used
+instead of whatever the appliance announces, so one that changes is best given
+as a host name or a fixed lease. Set to mixed, an appliance given one is
+reached directly and no longer through the cloud, unless it is also ticked to
+stay there, and with a wrong address it is unavailable until that is corrected.
+Only the way the address is written is checked when it is saved. Emptying the
+field goes back to looking for the appliance. An address does not replace the
+key, so an appliance the account has none for still can't be reached directly.
 
 Signing in is needed either way, and once either way. The account is the only
 place two things are kept, and neither is on the network: the key an appliance
@@ -421,14 +433,14 @@ the whole of what the cloud is asked once an appliance is reached directly.
 | works with the internet down | no | yes |
 | counts against the API quota | yes | no, after the first look |
 | how changes arrive | one stream for the account | each appliance's own connection |
-| finds the appliance by | the account | its own announcement on the network |
+| finds the appliance by | the account | its own announcement on the network, or the address you give |
 | needs a key from the account | no | yes, one per appliance |
 
-Local control needs each appliance to be on the same network as Home
-Assistant and announcing itself on it, which is what the discovery card is
-built on. An appliance that cannot be found that way stays unavailable until
-it turns up, and one that turns up on a different address, as it does when
-its lease changes, is followed there.
+Unless it is given an address, local control needs each appliance to be on
+the same network as Home Assistant and announcing itself on it, which is what
+the discovery card is built on. An appliance that cannot be found that way
+stays unavailable until it turns up, and one that turns up on a different
+address, as it does when its lease changes, is followed there.
 
 It also needs the account to publish a key for that appliance. Each key
 stands under the appliance it belongs to rather than in the account's list of
@@ -565,10 +577,10 @@ happily. Check the connection sensor first, and the appliance's own network
 settings after that.
 
 Reached directly, the appliance has to be on the same network and to have
-announced itself on it at some point, since that is how its address is
-learnt. Being switched off does not stop it answering: a hob that is off
-still holds a connection and reports everything, and says the moment it is
-switched on.
+announced itself on it at some point, since that is how its address is learnt,
+or to have been given the right address under **Configure**. Being switched off
+does not stop it answering: a hob that is off still holds a connection and
+reports everything, and says the moment it is switched on.
 
 **An appliance allows one direct connection per identity.** A client says who
 it is when it connects, and a second client saying the same thing is let in

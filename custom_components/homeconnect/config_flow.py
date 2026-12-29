@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -60,6 +61,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_CODE
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
@@ -72,6 +74,7 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
+from homeassistant.util.network import is_host_valid
 
 from . import auth
 from .api import HomeConnectApi
@@ -80,6 +83,7 @@ from .const import (
     CLOUD,
     CONF_ACCESS_TOKEN,
     CONF_EXPIRES_AT,
+    CONF_HOSTS,
     CONF_ON_THE_CLOUD,
     CONF_REFRESH_TOKEN,
     CONF_TRANSPORT,
@@ -292,57 +296,110 @@ class HomeConnectConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class HomeConnectOptionsFlow(OptionsFlowWithReload):
-    """Which appliances mixed leaves on the cloud.
+    """What is set for one appliance rather than for all of them.
 
-    Mixed reaches directly every appliance it has a key for and has found on
-    the network, which is no help with one that is reachable and misbehaves
-    there. Naming it here sends it through the cloud while the others stay
-    local. Only mixed has a cloud to send it to, so the other two have
-    nothing to set.
+    Where it is, for one that is never heard announcing itself, as happens
+    when it is on another network than Home Assistant.
+
+    And, set to mixed, whether it stays on the cloud. Mixed reaches directly
+    every appliance it has a key for and knows the address of, which is no
+    help with one that is reachable and misbehaves there. Naming it here sends
+    it through the cloud while the others stay local.
+
+    Set to the cloud, no appliance is reached directly and there is nothing to
+    set.
     """
+
+    def __init__(self) -> None:
+        # The appliances by the name each field carries, as they were when the
+        # form was opened. One renamed since still comes back as itself.
+        self._shown: dict[str, str] = {}
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         entry = self.config_entry
-        if entry.data.get(CONF_TRANSPORT) != MIXED:
-            return self.async_abort(reason="only_where_possible")
+        if entry.data.get(CONF_TRANSPORT) not in (LOCAL, MIXED):
+            return self.async_abort(reason="only_directly")
+        errors: dict[str, str] = {}
+        refused: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(
-                data={CONF_ON_THE_CLOUD: list(user_input.get(CONF_ON_THE_CLOUD, []))}
-            )
-        # By what the device registry calls them, which is what the user
-        # sees everywhere else, renamed or not.
+            given = {
+                name: host.strip()
+                for name, host in user_input[CONF_HOSTS].items()
+                if host.strip()
+            }
+            for name, host in given.items():
+                if not is_host_valid(host):
+                    errors[CONF_HOSTS] = "invalid_host"
+                    refused = {"name": name, "host": host}
+                    break
+            else:
+                hosts = {self._shown[name]: host for name, host in given.items()}
+                return self.async_create_entry(
+                    data={**entry.options, **user_input, CONF_HOSTS: hosts}
+                )
+        else:
+            self._shown = self._appliances()
+            held = entry.options.get(CONF_HOSTS, {})
+            user_input = {
+                CONF_ON_THE_CLOUD: [
+                    haid
+                    for haid in entry.options.get(CONF_ON_THE_CLOUD, [])
+                    if haid in self._shown.values()
+                ],
+                CONF_HOSTS: {
+                    name: held[haid]
+                    for name, haid in self._shown.items()
+                    if haid in held
+                },
+            }
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(self._form(), user_input),
+            errors=errors,
+            description_placeholders=refused,
+        )
+
+    def _appliances(self) -> dict[str, str]:
+        """Every appliance on the entry, by what to call it.
+
+        That is what the device registry calls it, which is what the user sees
+        everywhere else, renamed or not. Two of one name would be one field on
+        the form, so those carry their identifier as well.
+        """
         named = {
             haid: device.name_by_user or device.name or haid
             for device in dr.async_entries_for_config_entry(
-                dr.async_get(self.hass), entry.entry_id
+                dr.async_get(self.hass), self.config_entry.entry_id
             )
             for kind, haid in device.identifiers
             if kind == DOMAIN
         }
-        chosen = [
-            haid for haid in entry.options.get(CONF_ON_THE_CLOUD, []) if haid in named
-        ]
-        return self.async_show_form(
-            step_id="init",
-            data_schema=vol.Schema(
-                {
-                    vol.Optional(CONF_ON_THE_CLOUD, default=chosen): SelectSelector(
-                        SelectSelectorConfig(
-                            options=[
-                                SelectOptionDict(value=haid, label=name)
-                                for haid, name in sorted(
-                                    named.items(), key=lambda one: one[1]
-                                )
-                            ],
-                            multiple=True,
-                            mode=SelectSelectorMode.LIST,
-                        )
-                    )
-                }
-            ),
+        times = Counter(named.values())
+        return {
+            name if times[name] == 1 else f"{name} ({haid})": haid
+            for haid, name in sorted(named.items(), key=lambda one: one[1])
+        }
+
+    def _form(self) -> vol.Schema:
+        fields: dict[Any, Any] = {}
+        if self.config_entry.data.get(CONF_TRANSPORT) == MIXED:
+            # Only mixed has a cloud to keep an appliance on.
+            fields[vol.Optional(CONF_ON_THE_CLOUD, default=[])] = SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        SelectOptionDict(value=haid, label=name)
+                        for name, haid in self._shown.items()
+                    ],
+                    multiple=True,
+                    mode=SelectSelectorMode.LIST,
+                )
+            )
+        fields[vol.Required(CONF_HOSTS)] = section(
+            vol.Schema({vol.Optional(name): TextSelector() for name in self._shown})
         )
+        return vol.Schema(fields)
 
 
 def _describe(found: ZeroconfServiceInfo) -> str:

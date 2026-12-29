@@ -32,8 +32,9 @@ exactly the shapes the cloud half produces, so that everything above stays
 one code path and one set of entities whichever way the appliance is reached.
 
 The other thing is finding it. An appliance shouts its address on the local
-network, and that is the only place its address is written down: the account
-knows which appliances exist and nothing about where they are.
+network, and the account knows which appliances exist and nothing about where
+they are. Shouting does not carry from one network to another, so the user can
+say where an appliance is instead.
 """
 
 from __future__ import annotations
@@ -386,10 +387,14 @@ def _plainly(text: str) -> str:
 
 @dataclass(frozen=True)
 class Where:
-    """Where one appliance is, as it shouted it."""
+    """Where one appliance is, as it shouted it or as the user gave it.
+
+    Only an appliance names a port. Without one it is the usual port for the
+    way the appliance talks.
+    """
 
     host: str
-    port: int
+    port: int | None = None
 
 
 class Finder:
@@ -575,6 +580,7 @@ class LocalControl:
         on_connected: Callable[[str, bool], None],
         identity: str = "homeassistant",
         on_described: Callable[[str], None] | None = None,
+        hosts: dict[str, str] | None = None,
     ) -> None:
         self._hass = hass
         # Who this says it is to every appliance. One connection is allowed
@@ -602,6 +608,9 @@ class LocalControl:
         self._announced: set[str] = set()
         # Set to mixed, the ones kept on the cloud whether found or not.
         self._kept_off: set[str] = set()
+        # Where the user says an appliance is. Never written down with what
+        # was found, so taking one away goes back to that.
+        self._given = {haid: Where(host) for haid, host in (hosts or {}).items()}
 
     async def load(self) -> None:
         """Read back what was learnt about these appliances last time."""
@@ -679,7 +688,10 @@ class LocalControl:
     def keep_to_the_placed(
         self, on_found: Callable[[str], None], kept_off: set[str]
     ) -> None:
-        """Talk only to the appliances found on the network before.
+        """Talk only to the appliances whose address is known.
+
+        That is one found on the network before, or one the user gave an
+        address for.
 
         A learnt appliance that has never been found may not be reachable
         from here at all: a container without the host's network, or another
@@ -693,7 +705,7 @@ class LocalControl:
         self._only = {
             haid
             for haid, known in self._known.items()
-            if known.where is not None and haid not in kept_off
+            if (known.where is not None or haid in self._given) and haid not in kept_off
         }
         self._on_found = on_found
         self._kept_off = kept_off
@@ -769,11 +781,19 @@ class LocalControl:
         shouting from somewhere else. The link it has would go on reconnecting
         to where it was for good, so that one is let go of and another opened
         where the appliance is now.
+
+        One the user gave an address for is talked to there, whatever it
+        shouts.
         """
         if self._spawn is None:
             return
         for haid, known in self._known.items():
             if haid in self._kept_off:
+                continue
+            given = self._given.get(haid)
+            if given is not None:
+                if haid not in self._links:
+                    self._open(haid, known, given, "where the user says it is")
                 continue
             # Where it is shouting from now, or where it was last heard
             # shouting from. An appliance shouts when it feels like it, so
@@ -798,15 +818,19 @@ class LocalControl:
                 self._remember()
             if link is not None:
                 self._spawn(link.stop())
-            link = self._make(haid, known, where)
-            self._links[haid] = link
-            link.start(self._spawn)
-            _LOGGER.debug(
-                "talking to %s at %s, %s",
-                hidden_id(haid),
-                where.host,
+            self._open(
+                haid,
+                known,
+                where,
                 "where it is shouting from" if found else "where it last was",
             )
+
+    def _open(self, haid: str, known: Known, where: Where, why: str) -> None:
+        """Start talking to one appliance, at the address it is at."""
+        link = self._make(haid, known, where)
+        self._links[haid] = link
+        link.start(self._spawn)
+        _LOGGER.debug("talking to %s at %s, %s", hidden_id(haid), where.host, why)
 
     async def _found(self, haid: str) -> None:
         """Say that an appliance on the cloud has turned up on the network.
