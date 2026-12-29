@@ -365,13 +365,17 @@ class HomeConnectApi:
         return await self._get(f"/homeappliances/{haid}/programs/available", "programs")
 
     async def program_options(self, haid: str, program: str) -> list[dict[str, Any]]:
-        """What one programme can be adjusted by, and within what limits."""
-        found = await self._get_one(
-            f"/homeappliances/{haid}/programs/available/{program}", "program"
-        )
-        if found is None:
+        """What one programme can be adjusted by, and within what limits.
+
+        The answer is kept, so a refusal is raised rather than read as there
+        being nothing to adjust: the programme is not on offer at the moment.
+        """
+        path = f"/homeappliances/{haid}/programs/available/{program}"
+        status, payload = await self._call("GET", path)
+        if status == 404:
             return []
-        options = found.get("options")
+        self._expect_ok(status, payload, path)
+        options = _object(payload, "program").get("options")
         return (
             [option for option in options if isinstance(option, dict)]
             if isinstance(options, list)

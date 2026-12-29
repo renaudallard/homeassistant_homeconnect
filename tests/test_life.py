@@ -51,6 +51,7 @@ from custom_components.homeconnect.coordinator import (
     SCAN_INTERVAL_STREAMING,
     SETTLE,
     HomeConnectCoordinator,
+    Model,
 )
 from custom_components.homeconnect.entity import options
 from custom_components.homeconnect.events import Event
@@ -125,6 +126,40 @@ async def test_what_a_model_can_do_is_read_once_and_kept(
     assert "BSH.Common.Setting.ChildLock" in described["settings"]
     # What it happened to be holding is not worth remembering until next time.
     assert "value" not in described["settings"]["BSH.Common.Setting.ChildLock"]
+
+
+COTTON = "LaundryCare.Washer.Program.Cotton"
+
+
+async def test_a_programme_not_on_offer_is_not_kept_as_having_no_options(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """The cloud refuses to describe one that is not on offer just then, and
+    what is learnt of a programme is learnt once."""
+    aioclient_mock.get(
+        f"{API}/homeappliances/{HAID}/programs/available/{COTTON}",
+        status=409,
+        json={"error": {"key": "SDK.Error.ProgramNotAvailable"}},
+    )
+    made = await set_up(hass, aioclient_mock, "washer")
+    coordinator: HomeConnectCoordinator = made.runtime_data.coordinator
+    # The rest of it is there all the same.
+    assert coordinator.data[HAID].selected == COTTON
+    assert COTTON not in coordinator.data[HAID].model.options
+
+    aioclient_mock.clear_requests()
+    serve(aioclient_mock, [fixture("washer")])
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert coordinator.data[HAID].model.options[COTTON]
+
+
+async def test_no_options_kept_by_an_older_version_are_asked_for_again() -> None:
+    """It kept a refusal as there being none."""
+    kept = {"settings": {}, "commands": [], "options": {COTTON: {}}, "described": True}
+    model = Model.from_stored(kept)
+    assert model is not None
+    assert model.options == {}
 
 
 async def test_a_kept_description_reads_back_as_what_it_described(

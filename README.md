@@ -91,16 +91,18 @@ minutes: 48 requests a day, whatever the number of appliances.
   one holds its own connection and says what changed as it changes.
 - **Careful with the quota** — the API counts every call. What a model can do
   is read once and kept between restarts, bar one more call for its commands
-  each time it runs or pauses until it has listed pause and resume. The stream
-  carries the changes, and a fresh look is only arranged when something
-  happened that the stream cannot describe. Reached directly, an appliance
-  costs nothing after the first look but the account listing, read every half
-  hour to catch one being paired or renamed, since the appliance's own state
-  comes over its own connection. When the cloud refuses a call and says how
-  long to wait, nothing is sent to it until that time is up. Updating from
-  0.1.33 or older reads each model once more: local mode used to keep what it
-  learnt under the same name as the cloud's, which a later move to the cloud
-  would have taken as already read.
+  each time it runs or pauses until it has listed pause and resume, and one at
+  each look for the options of the programme it is on, for as long as the cloud
+  says that programme is not on offer. The stream carries the changes, and a
+  fresh look is only arranged when something happened that the stream cannot
+  describe. Reached directly, an appliance costs nothing after the first look
+  but the account listing, read every half hour to catch one being paired or
+  renamed, since the appliance's own state comes over its own connection.
+  When the cloud refuses a call and says how long to wait, nothing is sent
+  to it until that time is up. Updating from 0.1.33 or older reads each model
+  once more: local mode used to keep what it learnt under the same name as
+  the cloud's, which a later move to the cloud would have taken as already
+  read.
 - **The words the appliance uses** — the cloud names each programme and each
   value it offers, in whatever language Home Assistant is set to, and that is
   what gets shown. Where it has not, the key says plainly enough what it is.

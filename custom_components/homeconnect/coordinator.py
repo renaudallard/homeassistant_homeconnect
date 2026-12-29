@@ -72,6 +72,7 @@ from .errors import (
     HomeConnectAuthError,
     HomeConnectConnectionError,
     HomeConnectError,
+    HomeConnectRefused,
     HomeConnectTooManyRequests,
 )
 from .events import Event
@@ -174,6 +175,8 @@ class Model:
                 options={
                     str(program): _restored(options)
                     for program, options in stored["options"].items()
+                    # A refusal used to be kept as there being none.
+                    if options
                 },
                 described=bool(stored["described"]),
             )
@@ -709,7 +712,12 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         """What one programme can be adjusted by, if we do not already know."""
         if program in appliance.model.options:
             return
-        described = await self.api.program_options(appliance.id, program)
+        try:
+            described = await self.api.program_options(appliance.id, program)
+        except HomeConnectRefused as refused:
+            # Not on offer as it stands. It is asked again at the next look.
+            _LOGGER.debug("no options of %s yet: %s", program, refused)
+            return
         appliance.model.options[program] = _features(described, OPTION)
 
     @callback
