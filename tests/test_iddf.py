@@ -233,6 +233,37 @@ def test_an_archive_missing_a_half_says_so_without_naming_what_it_holds() -> Non
 
 
 @pytest.mark.parametrize("read", [iddf.unpack, iddf.files])
+def test_whatever_is_wrong_with_an_archive_is_one_error(
+    read: Callable[[bytes], object],
+) -> None:
+    """What zipfile raises depends on the byte that is wrong, and everything
+    that reads a description goes on without it on our own error alone."""
+    made = io.BytesIO()
+    with zipfile.ZipFile(made, "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr(f"{NAMED}_FeatureMapping.xml", MAPPING)
+        bundle.writestr(f"{NAMED}_DeviceDescription.xml", DESCRIPTION)
+    whole = made.getvalue()
+    refused = 0
+    for at in range(len(whole)):
+        damaged = bytearray(whole)
+        damaged[at] ^= 0xFF
+        try:
+            read(bytes(damaged))
+        except HomeConnectError as err:
+            refused += 1
+            assert NAMED not in str(err)
+    assert refused > len(whole) / 2
+    assert read(whole)
+
+
+@pytest.mark.parametrize("encoding", ["nonsense", "shift_jis"])
+def test_an_encoding_that_cannot_be_read_is_said(encoding: str) -> None:
+    written = f'<?xml version="1.0" encoding="{encoding}"?><device/>'.encode()
+    with pytest.raises(HomeConnectError, match="does not read"):
+        iddf.parse(MAPPING, written)
+
+
+@pytest.mark.parametrize("read", [iddf.unpack, iddf.files])
 def test_a_damaged_archive_does_not_repeat_the_name_zipfile_gives(
     read: Callable[[bytes], object],
 ) -> None:

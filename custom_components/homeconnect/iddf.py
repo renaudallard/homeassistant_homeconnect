@@ -260,7 +260,8 @@ def parse(mapping_xml: bytes, description_xml: bytes) -> dict[int, Entry]:
     try:
         mapping = ElementTree.fromstring(mapping_xml)
         description = ElementTree.fromstring(description_xml)
-    except ElementTree.ParseError as err:
+    except (ElementTree.ParseError, LookupError, ValueError) as err:
+        # The last two are an encoding it does not know, or cannot read.
         raise HomeConnectError(
             f"the appliance description does not read: {err}"
         ) from err
@@ -317,25 +318,39 @@ def parse(mapping_xml: bytes, description_xml: bytes) -> dict[int, Entry]:
 _UNREADABLE = "the description is not an archive that can be read"
 
 
-def unpack(archive: bytes) -> dict[int, Entry]:
-    """The table, out of the zip the cloud hands over."""
+def _held(archive: bytes) -> tuple[dict[str, bytes], int]:
+    """The files that describe an appliance, and how many there are in all.
+
+    Keyed by which of the two each is, never by the name it was filed under:
+    that is the appliance's identifier with the kind stuck on the end, and the
+    identifier names one household.
+    """
+    held: dict[str, bytes] = {}
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
             names = bundle.namelist()
-            mapping = next((one for one in names if one.endswith(MAPPING)), None)
-            description = next(
-                (one for one in names if one.endswith(DESCRIPTION)), None
-            )
-            if mapping is None or description is None:
-                # Not saying what it does hold: every file in it is named
-                # after the appliance's identifier.
-                raise HomeConnectError(
-                    f"the description archive holds {len(names)} files and not "
-                    "the two files an appliance is described by"
-                )
-            return parse(bundle.read(mapping), bundle.read(description))
-    except zipfile.BadZipFile as err:
+            for name in names:
+                for kind in (MAPPING, DESCRIPTION):
+                    if name.endswith(kind) and kind not in held:
+                        held[kind] = bundle.read(name)
+    except Exception as err:
+        # What a damaged one raises depends on the byte that is wrong: zlib,
+        # the encryption and the compression method each have their own.
         raise HomeConnectError(_UNREADABLE) from err
+    return held, len(names)
+
+
+def unpack(archive: bytes) -> dict[int, Entry]:
+    """The table, out of the zip the cloud hands over."""
+    held, names = _held(archive)
+    if MAPPING not in held or DESCRIPTION not in held:
+        # Not saying what it does hold: every file in it is named after the
+        # appliance's identifier.
+        raise HomeConnectError(
+            f"the description archive holds {names} files and not "
+            "the two files an appliance is described by"
+        )
+    return parse(held[MAPPING], held[DESCRIPTION])
 
 
 def files(archive: bytes) -> dict[str, str]:
@@ -345,19 +360,10 @@ def files(archive: bytes) -> dict[str, str]:
     was sent is the description itself, and only that can say whether
     something missing was never there or was dropped on the way in.
     """
-    try:
-        with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
-            # Keyed by which of the two it is, never by the name it was
-            # filed under: that is the appliance's identifier with the kind
-            # stuck on the end, and the identifier names one household.
-            return {
-                kind.lstrip("_"): bundle.read(name).decode("utf-8", errors="replace")
-                for name in bundle.namelist()
-                for kind in (MAPPING, DESCRIPTION)
-                if name.endswith(kind)
-            }
-    except zipfile.BadZipFile as err:
-        raise HomeConnectError(_UNREADABLE) from err
+    return {
+        kind.lstrip("_"): held.decode("utf-8", errors="replace")
+        for kind, held in _held(archive)[0].items()
+    }
 
 
 def keys_by_uid(entries: dict[int, Entry]) -> dict[int, str]:
