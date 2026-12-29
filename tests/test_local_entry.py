@@ -59,6 +59,7 @@ from custom_components.homeconnect.errors import (
     HomeConnectError,
     HomeConnectRefused,
 )
+from custom_components.homeconnect.finder import Finder, Where
 from custom_components.homeconnect.http import issue_id
 from custom_components.homeconnect.iddf import uids_by_key
 from custom_components.homeconnect.store import STORE_VERSION
@@ -149,11 +150,9 @@ async def talking(
         patch.object(
             local, "unpack", lambda _archive: iddf.parse(MAPPING, DESCRIPTION)
         ),
-        patch.object(local.Finder, "start", AsyncMock()),
-        patch.object(local.Finder, "stop", AsyncMock()),
-        patch.object(
-            local.Finder, "where", lambda _self, _haid: local.Where("host", 80)
-        ),
+        patch.object(Finder, "start", AsyncMock()),
+        patch.object(Finder, "stop", AsyncMock()),
+        patch.object(Finder, "where", lambda _self, _haid: Where("host", 80)),
         patch.object(local.LocalControl, "_make", _standing_in(link)),
     ):
         await hass.config_entries.async_setup(made.entry_id)
@@ -278,10 +277,10 @@ async def test_an_appliance_that_is_not_shouting_is_still_reached(
         patch.object(
             local, "unpack", lambda _archive: iddf.parse(MAPPING, DESCRIPTION)
         ),
-        patch.object(local.Finder, "start", AsyncMock()),
-        patch.object(local.Finder, "stop", AsyncMock()),
+        patch.object(Finder, "start", AsyncMock()),
+        patch.object(Finder, "stop", AsyncMock()),
         # Nothing is shouting, which is what discovery hears most of the time.
-        patch.object(local.Finder, "where", lambda _self, _haid: None),
+        patch.object(Finder, "where", lambda _self, _haid: None),
         patch.object(local.LocalControl, "_make", _standing_in(link)),
     ):
         await hass.config_entries.async_setup(made.entry_id)
@@ -291,9 +290,7 @@ async def test_an_appliance_that_is_not_shouting_is_still_reached(
         assert not control.talking(HAID)
 
         # Once it has been heard of, that address is what is used next time.
-        control._known[HAID] = replace(
-            control._known[HAID], where=local.Where("host", 80)
-        )
+        control._known[HAID] = replace(control._known[HAID], where=Where("host", 80))
         control._look_again()
         await hass.async_block_till_done()
         assert control.talking(HAID)
@@ -310,15 +307,15 @@ async def test_an_appliance_that_moves_is_followed(
     hass.config_entries.async_update_entry(
         made, data={**made.data, CONF_TRANSPORT: LOCAL}
     )
-    heard = [local.Where("10.0.0.5", 443)]
-    opened: list[local.Where] = []
+    heard = [Where("10.0.0.5", 443)]
+    opened: list[Where] = []
     stopped: list[Stub] = []
 
     class Moving(Stub):
         async def stop(self) -> None:
             stopped.append(self)
 
-    def make(_control: Any, _haid: str, _known: Any, where: local.Where) -> Stub:
+    def make(_control: Any, _haid: str, _known: Any, where: Where) -> Stub:
         opened.append(where)
         return Moving()
 
@@ -335,16 +332,16 @@ async def test_an_appliance_that_moves_is_followed(
         patch.object(
             local, "unpack", lambda _archive: iddf.parse(MAPPING, DESCRIPTION)
         ),
-        patch.object(local.Finder, "start", AsyncMock()),
-        patch.object(local.Finder, "stop", AsyncMock()),
-        patch.object(local.Finder, "where", lambda _self, _haid: heard[-1]),
+        patch.object(Finder, "start", AsyncMock()),
+        patch.object(Finder, "stop", AsyncMock()),
+        patch.object(Finder, "where", lambda _self, _haid: heard[-1]),
         patch.object(local.LocalControl, "_make", make),
     ):
         await hass.config_entries.async_setup(made.entry_id)
         await hass.async_block_till_done()
         control = made.runtime_data.local
         assert control is not None
-        assert opened == [local.Where("10.0.0.5", 443)]
+        assert opened == [Where("10.0.0.5", 443)]
         first = control._links[HAID]
 
         # It shouts again from the same place: nothing to do.
@@ -354,12 +351,12 @@ async def test_an_appliance_that_moves_is_followed(
 
         # It shouts from somewhere new: the old link goes, a new one opens
         # there, and there is where it is looked for after a restart.
-        heard.append(local.Where("10.0.0.9", 443))
+        heard.append(Where("10.0.0.9", 443))
         control._look_again()
         await hass.async_block_till_done()
         assert stopped == [first]
-        assert opened == [local.Where("10.0.0.5", 443), local.Where("10.0.0.9", 443)]
-        assert control._known[HAID].where == local.Where("10.0.0.9", 443)
+        assert opened == [Where("10.0.0.5", 443), Where("10.0.0.9", 443)]
+        assert control._known[HAID].where == Where("10.0.0.9", 443)
 
 
 async def test_the_serial_stays_out_of_the_log(
@@ -1458,8 +1455,8 @@ async def test_the_account_service_refusing_is_not_a_reason_to_sign_in_again(
                 side_effect=HomeConnectAuthError("rejected the access token (403)")
             ),
         ),
-        patch.object(local.Finder, "start", AsyncMock()),
-        patch.object(local.Finder, "stop", AsyncMock()),
+        patch.object(Finder, "start", AsyncMock()),
+        patch.object(Finder, "stop", AsyncMock()),
     ):
         await hass.config_entries.async_setup(made.entry_id)
         await hass.async_block_till_done()
@@ -1522,8 +1519,8 @@ async def test_a_description_from_an_older_parser_is_thrown_away(
         patch.object(
             local, "unpack", lambda _archive: iddf.parse(MAPPING, DESCRIPTION)
         ),
-        patch.object(local.Finder, "start", AsyncMock()),
-        patch.object(local.Finder, "stop", AsyncMock()),
+        patch.object(Finder, "start", AsyncMock()),
+        patch.object(Finder, "stop", AsyncMock()),
     ):
         await hass.config_entries.async_setup(made.entry_id)
         await hass.async_block_till_done()
@@ -1554,8 +1551,8 @@ async def test_one_unreadable_description_does_not_stop_the_rest(
             "custom_components.homeconnect.api.HomeConnectAccount.description",
             AsyncMock(side_effect=HomeConnectError("this description will not read")),
         ),
-        patch.object(local.Finder, "start", AsyncMock()),
-        patch.object(local.Finder, "stop", AsyncMock()),
+        patch.object(Finder, "start", AsyncMock()),
+        patch.object(Finder, "stop", AsyncMock()),
     ):
         await hass.config_entries.async_setup(made.entry_id)
         await hass.async_block_till_done()
@@ -1582,8 +1579,8 @@ async def test_an_account_that_publishes_no_key_says_why(
             "custom_components.homeconnect.api.HomeConnectAccount.keys",
             AsyncMock(return_value={}),
         ),
-        patch.object(local.Finder, "start", AsyncMock()),
-        patch.object(local.Finder, "stop", AsyncMock()),
+        patch.object(Finder, "start", AsyncMock()),
+        patch.object(Finder, "stop", AsyncMock()),
     ):
         await hass.config_entries.async_setup(made.entry_id)
         await hass.async_block_till_done()
@@ -1609,8 +1606,8 @@ async def test_an_account_that_publishes_no_key_says_why(
             "custom_components.homeconnect.api.HomeConnectAccount.description",
             AsyncMock(return_value=described_as(HAID)),
         ),
-        patch.object(local.Finder, "start", AsyncMock()),
-        patch.object(local.Finder, "stop", AsyncMock()),
+        patch.object(Finder, "start", AsyncMock()),
+        patch.object(Finder, "stop", AsyncMock()),
     ):
         await hass.config_entries.async_setup(made.entry_id)
         await hass.async_block_till_done()
@@ -1642,11 +1639,9 @@ async def test_a_key_that_does_not_read_is_that_appliance_alone(
             "custom_components.homeconnect.api.HomeConnectAccount.description",
             described,
         ),
-        patch.object(local.Finder, "start", AsyncMock()),
-        patch.object(local.Finder, "stop", AsyncMock()),
-        patch.object(
-            local.Finder, "where", lambda _self, _haid: local.Where("host", 80)
-        ),
+        patch.object(Finder, "start", AsyncMock()),
+        patch.object(Finder, "stop", AsyncMock()),
+        patch.object(Finder, "where", lambda _self, _haid: Where("host", 80)),
     ):
         await hass.config_entries.async_setup(made.entry_id)
         await hass.async_block_till_done()
@@ -1679,7 +1674,7 @@ async def test_a_kept_key_that_does_not_read_is_asked_for_again(
         "version": STORE_VERSION,
         "minor_version": 1,
         "key": key,
-        "data": {HAID: replace(kept, where=local.Where("host", 80)).as_stored()},
+        "data": {HAID: replace(kept, where=Where("host", 80)).as_stored()},
     }
     link = Stub()
     with (
@@ -1691,8 +1686,8 @@ async def test_a_kept_key_that_does_not_read_is_asked_for_again(
             "custom_components.homeconnect.api.HomeConnectAccount.description",
             AsyncMock(return_value=described_as(HAID)),
         ),
-        patch.object(local.Finder, "start", AsyncMock()),
-        patch.object(local.Finder, "stop", AsyncMock()),
+        patch.object(Finder, "start", AsyncMock()),
+        patch.object(Finder, "stop", AsyncMock()),
         patch.object(local.LocalControl, "_make", _standing_in(link)),
     ):
         await hass.config_entries.async_setup(made.entry_id)

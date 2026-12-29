@@ -64,6 +64,7 @@ from custom_components.homeconnect.errors import (
     HomeConnectRefused,
 )
 from custom_components.homeconnect.events import Event
+from custom_components.homeconnect.finder import Finder, Where
 from custom_components.homeconnect.http import issue_id
 from custom_components.homeconnect.store import STORE_VERSION
 
@@ -75,7 +76,7 @@ DOOR = "BSH.Common.Status.DoorState"
 
 
 # Where the washer was found on the network.
-SEEN = local.Where("192.0.2.4", 443)
+SEEN = Where("192.0.2.4", 443)
 
 
 class Quiet:
@@ -135,8 +136,8 @@ def _standing_in() -> Iterator[None]:
             "custom_components.homeconnect.api.HomeConnectAccount.description",
             AsyncMock(return_value=described_as(WASHER)),
         ),
-        patch.object(local.Finder, "start", AsyncMock()),
-        patch.object(local.Finder, "stop", AsyncMock()),
+        patch.object(Finder, "start", AsyncMock()),
+        patch.object(Finder, "stop", AsyncMock()),
         patch.object(local.LocalControl, "_make", lambda *_a: Quiet()),
         patch("custom_components.homeconnect.HomeConnectStream.start"),
     ):
@@ -552,11 +553,11 @@ async def test_an_appliance_kept_on_the_cloud_is_reached_that_way(
 
 async def _configure(
     hass: HomeAssistant, made: MockConfigEntry, given: dict[str, Any]
-) -> dict[str, local.Where]:
+) -> dict[str, Where]:
     """Save the options, and say what was opened where once it is back up."""
-    opened: dict[str, local.Where] = {}
+    opened: dict[str, Where] = {}
 
-    def making(_self: Any, haid: str, _known: Any, where: local.Where) -> Quiet:
+    def making(_self: Any, haid: str, _known: Any, where: Where) -> Quiet:
         assert haid not in opened
         opened[haid] = where
         return Quiet()
@@ -599,7 +600,7 @@ async def test_local_has_addresses_to_give_and_no_cloud_to_keep_one_on(
     hass.config_entries.options.async_abort(flow["flow_id"])
 
     opened = await _configure(hass, made, {"hosts": {"Washer": "washer.lan"}})
-    assert opened == {WASHER: local.Where("washer.lan")}
+    assert opened == {WASHER: Where("washer.lan")}
     assert made.options == {"on_the_cloud": [OVEN], "hosts": {WASHER: "washer.lan"}}
 
 
@@ -629,7 +630,7 @@ async def test_an_address_given_reaches_one_never_found(
     opened = await _configure(
         hass, made, {"hosts": {"Washer": " 192.0.2.9 ", "Oven": "192.0.2.8"}}
     )
-    assert opened == {WASHER: local.Where("192.0.2.9")}
+    assert opened == {WASHER: Where("192.0.2.9")}
     assert state_of(hass, "sensor.washer_transport") == "local"
     assert state_of(hass, "sensor.oven_transport") == "cloud"
     assert await _suggested(hass, made) == {"Oven": "192.0.2.8", "Washer": "192.0.2.9"}
@@ -644,12 +645,12 @@ async def test_an_address_given_stands_whatever_the_appliance_announces(
     hass: HomeAssistant, mixed: MockConfigEntry, hass_storage: dict[str, Any]
 ) -> None:
     opened = await _configure(hass, mixed, {"hosts": {"Washer": "fd00::9"}})
-    assert opened == {WASHER: local.Where("fd00::9")}
+    assert opened == {WASHER: Where("fd00::9")}
 
     control = mixed.runtime_data.local
     assert control is not None
     held = control._links[WASHER]
-    moved = local.Where("192.0.2.77", 443)
+    moved = Where("192.0.2.77", 443)
     reloaded: list[str] = []
     with (
         patch.object(control._finder, "where", lambda _haid: moved),
@@ -775,7 +776,7 @@ async def test_an_address_given_is_opened_on_the_usual_port(
     control = mixed.runtime_data.local
     assert control is not None
     known = local.Known(key="AAAA", iv=iv, entries={})
-    assert control._make(WASHER, known, local.Where(host)).url == url
+    assert control._make(WASHER, known, Where(host)).url == url
 
 
 @pytest.mark.parametrize("answering", ["yes", "no", "never"])

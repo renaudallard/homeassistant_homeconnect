@@ -49,6 +49,7 @@ from custom_components.homeconnect.capability import (
     platform_for,
 )
 from custom_components.homeconnect.errors import HomeConnectAuthError, HomeConnectError
+from custom_components.homeconnect.finder import Finder, Where, _plainly, _preferred
 
 from .common import described_as, noting_the_loop
 
@@ -705,11 +706,11 @@ def test_where_an_appliance_was_last_found_is_written_down() -> None:
     asked, so one that is quiet when Home Assistant starts would never be
     reached, however reachable it is."""
     known = local.Known(
-        key="AAAA", iv=None, entries=ENTRIES, where=local.Where("172.20.0.209", 443)
+        key="AAAA", iv=None, entries=ENTRIES, where=Where("172.20.0.209", 443)
     )
     back = local.Known.from_stored(known.as_stored())
     assert back is not None
-    assert back.where == local.Where("172.20.0.209", 443)
+    assert back.where == Where("172.20.0.209", 443)
     # One never yet heard from has nowhere written down, and still reads.
     quiet = local.Known.from_stored(
         local.Known(key="AAAA", iv=None, entries=ENTRIES).as_stored()
@@ -818,7 +819,7 @@ def test_the_identity_is_carried_into_every_link() -> None:
         identity="homeassistant-abcd",
     )
     link = control._make(
-        "BOSCH-X-1", local.Known(key="AAAA", iv=None, entries={}), local.Where("h", 80)
+        "BOSCH-X-1", local.Known(key="AAAA", iv=None, entries={}), Where("h", 80)
     )
     assert link._identifier == "homeassistant-abcd"
 
@@ -828,13 +829,13 @@ def test_ipv4_is_preferred_over_an_ipv6_a_home_network_may_not_route() -> None:
     one a home network will not route to, while its IPv4 is reached. So the
     IPv4 is taken, and a link-local IPv6 last of all."""
     assert (
-        local._preferred(["fd74:8e83:4254:c6b0:9627:70ff:fe84:7dcd", "172.20.0.209"])
+        _preferred(["fd74:8e83:4254:c6b0:9627:70ff:fe84:7dcd", "172.20.0.209"])
         == "172.20.0.209"
     )
     # Only IPv6 on offer is still used, and a routable one beats a link-local.
-    assert local._preferred(["fe80::1%eth0", "fd00::5"]) == "fd00::5"
-    assert local._preferred(["fd00::5"]) == "fd00::5"
-    assert local._preferred([]) is None
+    assert _preferred(["fe80::1%eth0", "fd00::5"]) == "fd00::5"
+    assert _preferred(["fd00::5"]) == "fd00::5"
+    assert _preferred([]) is None
 
 
 class Recording:
@@ -923,9 +924,9 @@ async def test_a_programme_the_appliance_never_described_is_refused_here() -> No
 async def test_an_appliance_shouting_its_id_without_the_index_is_still_found(
     hass: HomeAssistant,
 ) -> None:
-    finder = local.Finder(hass, lambda: None)
-    where = local.Where("10.0.0.7", 80)
-    finder._found[local._plainly("Oven SIEMENS-HR578G5S6-1234567890AB.local.")] = where
+    finder = Finder(hass, lambda: None)
+    where = Where("10.0.0.7", 80)
+    finder._found[_plainly("Oven SIEMENS-HR578G5S6-1234567890AB.local.")] = where
     assert finder.where("SIEMENS-HR578G5S6-1234567890AB-001") == where
     assert finder.where("SIEMENS-OTHER-1122334455-001") is None
 

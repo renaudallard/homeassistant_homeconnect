@@ -195,8 +195,8 @@ def reached_locally(haid: str) -> Iterator[None]:
             "custom_components.homeconnect.api.HomeConnectAccount.description",
             AsyncMock(return_value=b"a zip"),
         ),
-        patch("custom_components.homeconnect.local.Finder.start", AsyncMock()),
-        patch("custom_components.homeconnect.local.Finder.stop", AsyncMock()),
+        patch("custom_components.homeconnect.finder.Finder.start", AsyncMock()),
+        patch("custom_components.homeconnect.finder.Finder.stop", AsyncMock()),
     ):
         yield
 
