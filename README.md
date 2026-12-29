@@ -679,7 +679,8 @@ secure the connection with that shared key instead of a certificate, on port
 themselves, chaining the cipher and a running digest so that a replayed or
 reordered message is refused. Both are spoken here, and neither needs a
 dependency: shared key TLS has been in the Python standard library since 3.13
-and Home Assistant already ships the rest.
+and Home Assistant already ships the rest. Neither is sent an `Origin` header:
+the app sends none, and ovens are reported to refuse a blank one with a 403.
 
 Reading one appliance in full costs a call for every setting it has, which is
 the most expensive thing here and the reason the answers are kept between

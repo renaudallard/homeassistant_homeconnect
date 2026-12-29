@@ -140,6 +140,8 @@ class Appliance:
 
     def __init__(self) -> None:
         self.heard: list[dict[str, Any]] = []
+        # The names of the headers it was opened with.
+        self.headers: set[str] = set()
         self.ready = asyncio.Event()
         # What it answers when told to set something. A real one that takes it
         # says nothing at all, which is what none here means.
@@ -150,6 +152,7 @@ class Appliance:
         await socket.send_bytes(self._end.seal(json.dumps(said, separators=(",", ":"))))
 
     async def handler(self, request: web.Request) -> web.WebSocketResponse:
+        self.headers = {name.lower() for name in request.headers}
         socket = web.WebSocketResponse()
         await socket.prepare(request)
         # The appliance opens the conversation, not the other way round.
@@ -280,6 +283,20 @@ async def test_the_appliance_opens_and_we_take_it_up(
     assert pretend.heard[1]["msgID"] == 77
     assert seen == [{256: 2, 257: 5}]
     assert opened == [True]
+
+
+async def test_it_is_not_told_of_an_origin(
+    appliance: tuple[Appliance, int], session: aiohttp.ClientSession
+) -> None:
+    """Some ovens refuse to open the conversation over a blank one."""
+    pretend, port = appliance
+    link = link_to(session, port)
+    running(link)
+    async with asyncio.timeout(10):
+        await pretend.ready.wait()
+    await link.stop()
+    assert "sec-websocket-key" in pretend.headers
+    assert "origin" not in pretend.headers
 
 
 async def test_the_identity_announced_is_the_one_it_was_given(

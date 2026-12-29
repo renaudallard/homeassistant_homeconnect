@@ -358,7 +358,9 @@ class HcpLink:
         """One conversation, from opening the socket to it going quiet."""
         if self._sealed is not None:
             self._sealed.reset()
-        settings: dict[str, Any] = {"headers": {"Origin": ""}}
+        # No Origin among the headers, not even a blank one: the app sends none,
+        # and ovens are reported to answer a blank one with a 403.
+        settings: dict[str, Any] = {}
         if self._sealed is None:
             settings["ssl"] = context(self._psk)
         _LOGGER.debug("opening %s", self.url)
