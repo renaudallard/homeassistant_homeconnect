@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from .common import API, set_up
@@ -151,6 +152,26 @@ async def test_the_dimmest_setting_is_not_rounded_below_what_the_lamp_takes(
     # notch above off, which the percentage scale rounds to nine, under the ten
     # the lamp will take. It is held at the ten rather than refused.
     assert brightness == 10
+
+
+async def test_the_first_refusal_over_the_cloud_ends_it(
+    hass: HomeAssistant, oven: AiohttpClientMocker
+) -> None:
+    """A run of refused calls gets the account blocked for a while."""
+    oven.put(
+        f"{AT}/settings/Cooking.Common.Setting.LightingBrightness",
+        status=409,
+        json={"error": {"key": "SDK.Error", "description": "The lamp is off"}},
+    )
+    oven.put(f"{AT}/settings/Cooking.Common.Setting.Lighting", status=204)
+    with pytest.raises(HomeAssistantError, match="The lamp is off"):
+        await hass.services.async_call(
+            "light",
+            "turn_on",
+            {"entity_id": "light.oven_light", "brightness": 128},
+            blocking=True,
+        )
+    assert len(oven.mock_calls) == 1
 
 
 async def test_an_appliance_with_no_lamp_gets_no_light(

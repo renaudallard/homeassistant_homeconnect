@@ -39,6 +39,7 @@ appliance rather than from here.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from typing import Any
 
@@ -56,7 +57,7 @@ from homeassistant.util.color import brightness_to_value, value_to_brightness
 from .capability import LAMPS, Feature, Lamp
 from .coordinator import HomeConnectCoordinator
 from .entity import HomeConnectEntity, follow
-from .errors import HomeConnectError
+from .errors import HomeConnectError, HomeConnectRefused
 
 # What a colour looks like written down, as in #4a88f8.
 HEX = 6
@@ -172,38 +173,59 @@ class HomeConnectLight(HomeConnectEntity, LightEntity):
 
         The colour goes first, because an appliance that keeps a palette of
         its own will not take a colour until it has been told to expect one,
-        and the switch goes last so that nothing is changed under a lamp that
-        turns out not to take it.
+        and the switch goes last so that the lamp comes on looking as asked.
         """
+        wanted: list[tuple[str | None, Any]] = []
         colour = kwargs.get(ATTR_RGB_COLOR)
         if colour is not None and self._colours:
-            await self._set(self._lamp.palette, self._lamp.custom)
-            await self._set(self._lamp.colour, _written(colour))
+            wanted.append((self._lamp.palette, self._lamp.custom))
+            wanted.append((self._lamp.colour, _written(colour)))
         brightness = kwargs.get(ATTR_BRIGHTNESS)
         if brightness is not None and self._dims:
             # Kept at or above the dimmest the appliance allows: the scale Home
             # Assistant rounds by can land a notch under the stated minimum,
             # which the appliance refuses.
             span = self._range
-            await self._set(
-                self._lamp.brightness,
-                max(round(span[0]), round(brightness_to_value(span, brightness))),
-            )
-        await self._set(self._lamp.on, True)
+            level = max(round(span[0]), round(brightness_to_value(span, brightness)))
+            wanted.append((self._lamp.brightness, level))
+        await self._set(*wanted, (self._lamp.on, True))
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._set(self._lamp.on, False)
+        await self._set((self._lamp.on, False))
 
-    async def _set(self, key: str | None, value: Any) -> None:
-        """Change one of the settings this lamp is kept in.
+    async def _set(self, *wanted: tuple[str | None, Any]) -> None:
+        """Change the settings this lamp is kept in, one after the other.
 
         A lamp with no palette skips that step rather than making one up, so
-        the setting that is not there is not written.
+        the setting that is not there is not written. Over the cloud each
+        refusal counts against the account, so the first one ends it.
+
+        Reached directly they all go out before any is answered, or a lamp
+        switched off meanwhile would be switched on again by the last of them.
+        One refused is said, unless the appliance had said it was not taking
+        that one just now: a hood does of the brightness of a lamp that is
+        off.
         """
-        if key is None or self._described(key) is None:
-            return
+        asked = [
+            (key, value, key == self._lamp.on or described.writable_now)
+            for key, value in wanted
+            if key is not None and (described := self._described(key)) is not None
+        ]
+        apply = self.coordinator.apply_setting
         try:
-            await self.coordinator.apply_setting(self._haid, key, value)
+            if not self.coordinator.reached_locally(self._haid):
+                for key, value, _ in asked:
+                    await apply(self._haid, key, value)
+                return
+            answers = await asyncio.gather(
+                *(apply(self._haid, key, value) for key, value, _ in asked),
+                return_exceptions=True,
+            )
+            for (_, _, taking), answer in zip(asked, answers, strict=True):
+                if isinstance(answer, BaseException) and (
+                    taking or not isinstance(answer, HomeConnectRefused)
+                ):
+                    raise answer
         except HomeConnectError as err:
             raise HomeAssistantError(str(err)) from err
 

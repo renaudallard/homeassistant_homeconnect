@@ -561,8 +561,13 @@ For a model this has never seen, that download is the one thing a report cannot
 do without.
 
 When a control does not take, the log is the other half. An appliance reached
-directly can refuse a write, and says so with a number and nothing else, so
-what was refused is written out beside it:
+directly can refuse a write, and says so with a number and nothing else. The
+control goes back to what it showed before, the action that asked for it fails
+with that number, and what was refused is written out beside it in the log. One
+that says nothing within five seconds, or whose connection drops first, fails
+the same way, since nobody knows whether it was taken. Where it was, the
+appliance reports the new value and the control shows it. A lamp still goes on
+where only its colour or brightness was refused.
 
     WARNING ... 192.0.2.4 refused to set 0x1401 to True: 400
 

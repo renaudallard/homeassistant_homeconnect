@@ -33,6 +33,9 @@ point of these is that nothing above the coordinator can tell which it was.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import itertools
 import logging
 from dataclasses import replace
 from pathlib import Path
@@ -42,13 +45,20 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.homeconnect import iddf, local
 from custom_components.homeconnect.const import CONF_TRANSPORT, DOMAIN, LOCAL
-from custom_components.homeconnect.errors import HomeConnectAuthError, HomeConnectError
+from custom_components.homeconnect.coordinator import HomeConnectCoordinator
+from custom_components.homeconnect.errors import (
+    HomeConnectAuthError,
+    HomeConnectConnectionError,
+    HomeConnectError,
+    HomeConnectRefused,
+)
 from custom_components.homeconnect.http import issue_id
 from custom_components.homeconnect.iddf import uids_by_key
 from custom_components.homeconnect.store import STORE_VERSION
@@ -74,6 +84,8 @@ class Stub:
         self.written: list[tuple[int, Any]] = []
         self.programmed: list[tuple[int, list[dict[str, Any]], bool]] = []
         self.said_so: Any = None
+        # Waited on before a write is answered, and raises where it is refused.
+        self.deciding: Any = None
 
     def start(self, spawn: Any) -> None:
         self.talking = True
@@ -85,11 +97,15 @@ class Stub:
 
     async def write(self, uid: int, value: Any) -> None:
         self.written.append((uid, value))
+        if self.deciding is not None:
+            await self.deciding()
 
     async def program(
         self, uid: int, options: list[dict[str, Any]], start: bool
     ) -> None:
         self.programmed.append((uid, options, start))
+        if self.deciding is not None:
+            await self.deciding()
 
 
 def _standing_in(link: Stub) -> Any:
@@ -585,6 +601,512 @@ async def test_setting_something_goes_down_the_appliance_connection(
     assert link.written == [(0x0102, True)]
 
 
+async def _lock(hass: HomeAssistant, on: bool) -> None:
+    await hass.services.async_call(
+        "switch",
+        "turn_on" if on else "turn_off",
+        {"entity_id": "switch.washer_child_lock"},
+        blocking=True,
+    )
+
+
+async def test_what_is_refused_is_said_and_not_shown_as_done(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """Shown at once, and what was there before is back once it is refused.
+
+    An appliance refusing says nothing more about it, so nothing else would
+    ever put it right."""
+    made, link = talking
+    made.runtime_data.coordinator.apply_locally(HAID, {0x0102: False})
+    shown: list[str] = []
+
+    async def refusing() -> None:
+        await hass.async_block_till_done()
+        shown.append(state_of(hass, "switch.washer_child_lock"))
+        raise HomeConnectRefused("the appliance refused, with code 527")
+
+    link.deciding = refusing
+    with pytest.raises(HomeAssistantError, match="527"):
+        await _lock(hass, True)
+    assert link.written == [(0x0102, True)]
+    assert shown == ["on"]
+    assert state_of(hass, "switch.washer_child_lock") == "off"
+
+    # The next one is not held up by it.
+    link.deciding = None
+    await _lock(hass, True)
+    assert state_of(hass, "switch.washer_child_lock") == "on"
+
+
+async def test_a_refused_option_never_reported_is_not_left_with_a_value(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """An idle oven says nothing of its temperature, and refuses one."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    link.deciding = AsyncMock(side_effect=HomeConnectRefused("code 527"))
+    control = coordinator.local
+    assert control is not None
+    option = "Cooking.Oven.Option.SetpointTemperature"
+    control._known[HAID].entries[0x0201] = iddf.Entry(
+        0x0201, "option", option, access="readWrite"
+    )
+    with pytest.raises(HomeConnectRefused):
+        await coordinator.apply_option(HAID, option, 180)
+    assert link.written == [(0x0201, 180)]
+    assert option not in coordinator.data[HAID].options
+
+    async def saying_and_refusing() -> None:
+        coordinator.apply_locally(HAID, {0x0201: 150})
+        raise HomeConnectRefused("code 527")
+
+    # What it says of the option meanwhile is not taken back with it.
+    link.deciding = saying_and_refusing
+    with pytest.raises(HomeConnectRefused):
+        await coordinator.apply_option(HAID, option, 180)
+    assert coordinator.data[HAID].options[option].value == 150
+
+
+async def test_what_the_appliance_says_meanwhile_stands(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """Its own word comes before its answer as often as after, and is the
+    better one whether the write is taken or refused."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    key = "BSH.Common.Setting.ChildLock"
+    coordinator.apply_locally(HAID, {0x0102: True})
+
+    async def saying() -> None:
+        coordinator.apply_locally(HAID, {0x0102: False})
+
+    link.deciding = saying
+    await coordinator.apply_setting(HAID, key, True)
+    assert coordinator.data[HAID].settings[key].value is False
+
+    async def saying_and_refusing() -> None:
+        coordinator.apply_locally(HAID, {0x0102: True})
+        raise HomeConnectRefused("code 526")
+
+    link.deciding = saying_and_refusing
+    with pytest.raises(HomeConnectRefused):
+        await coordinator.apply_setting(HAID, key, False)
+    assert coordinator.data[HAID].settings[key].value is True
+
+
+class Deciding:
+    """An appliance that answers each write only when it is told to, and in
+    whichever order it is told to."""
+
+    def __init__(self, link: Stub) -> None:
+        self._link = link
+        self._answers: list[asyncio.Future[None]] = []
+        link.deciding = self._decide
+
+    async def _decide(self) -> None:
+        answer: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._answers.append(answer)
+        await answer
+
+    def take(self, number: int) -> None:
+        self._answers[number].set_result(None)
+
+    def refuse(self, number: int) -> None:
+        self._answers[number].set_exception(HomeConnectRefused("code 526"))
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
+async def test_several_refused_at_once_leave_what_was_there(
+    hass: HomeAssistant,
+    talking: tuple[MockConfigEntry, Stub],
+    order: tuple[int, ...],
+) -> None:
+    """None is held up by another, and one must not put back what an earlier
+    one had only asked for. A poll in between must not lose track of any."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    key = "BSH.Common.Setting.PowerState"
+    before = coordinator.data[HAID].settings.get(key)
+    appliance = Deciding(link)
+    asked = [
+        hass.async_create_task(coordinator.apply_setting(HAID, key, value))
+        for value in ("one", "two", "three")
+    ]
+    await asyncio.sleep(0)
+    assert [value for _, value in link.written] == ["one", "two", "three"]
+    await coordinator.async_refresh()
+    assert coordinator.data[HAID].settings[key].value == "three"
+    for number in order:
+        appliance.refuse(number)
+        with pytest.raises(HomeConnectRefused):
+            await asked[number]
+    assert coordinator.data[HAID].settings.get(key) == before
+    assert not any(coordinator._undecided.values())
+
+
+async def test_a_refusal_goes_back_to_the_last_one_taken(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    key = "BSH.Common.Setting.PowerState"
+    appliance = Deciding(link)
+    first, second = (
+        hass.async_create_task(coordinator.apply_setting(HAID, key, value))
+        for value in ("one", "two")
+    )
+    await asyncio.sleep(0)
+    appliance.take(0)
+    await first
+    appliance.refuse(1)
+    with pytest.raises(HomeConnectRefused):
+        await second
+    assert coordinator.data[HAID].settings[key].value == "one"
+
+
+async def test_a_later_one_taken_first_stands(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    key = "BSH.Common.Setting.PowerState"
+    appliance = Deciding(link)
+    first, second = (
+        hass.async_create_task(coordinator.apply_setting(HAID, key, value))
+        for value in ("one", "two")
+    )
+    await asyncio.sleep(0)
+    appliance.take(1)
+    await second
+    appliance.refuse(0)
+    with pytest.raises(HomeConnectRefused):
+        await first
+    assert coordinator.data[HAID].settings[key].value == "two"
+
+
+async def test_a_programme_the_appliance_has_confirmed_is_kept(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """Even where whoever chose it stopped waiting for the answer."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    program = "Cooking.Hob.Program.PowerLevel"
+    Deciding(link)
+    choosing = hass.async_create_task(coordinator.select_program(HAID, program))
+    await asyncio.sleep(0)
+    # 0x0108 is the selected programme slot, 0x0109 the one programme there is.
+    coordinator.apply_locally(HAID, {0x0108: 0x0109})
+    choosing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await choosing
+    assert coordinator.data[HAID].selected == program
+
+
+async def test_a_start_given_up_on_does_not_send_its_options_twice(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """They went out with it, whether or not anybody waits for the answer."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    coordinator.data[HAID].selected = "Cooking.Hob.Program.PowerLevel"
+    coordinator.data[HAID].pending["BSH.Common.Setting.ChildLock"] = True
+    Deciding(link)
+    starting = hass.async_create_task(coordinator.start_program(HAID))
+    await asyncio.sleep(0)
+    starting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await starting
+    assert coordinator.data[HAID].pending == {}
+
+
+async def test_a_write_given_up_on_is_not_shown_as_done(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """A script stopped while it waits never hears the answer. Where it was
+    taken the appliance says so itself."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    coordinator.apply_locally(HAID, {0x0102: False})
+    Deciding(link)
+    key = "BSH.Common.Setting.ChildLock"
+    writing = hass.async_create_task(coordinator.apply_setting(HAID, key, True))
+    await asyncio.sleep(0)
+    assert coordinator.data[HAID].settings[key].value is True
+    writing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await writing
+    assert coordinator.data[HAID].settings[key].value is False
+
+
+async def test_a_start_goes_by_what_is_still_being_decided(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """Pressed right after choosing a programme and setting an option, it
+    starts that programme with that option, not what was set before."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    control = coordinator.local
+    assert control is not None
+    entries = control._known[HAID].entries
+    option = "Cooking.Oven.Option.SetpointTemperature"
+    entries[0x0201] = iddf.Entry(0x0201, "option", option, access="readWrite")
+    entries[0x0202] = iddf.Entry(0x0202, "program", "Cooking.Oven.Program.Other")
+    entries[0x0108] = replace(entries[0x0108], full_option_set=True)
+    control.described_changes(HAID, {}, whole=True)
+    coordinator.apply_locally(HAID, {0x0108: 0x0202, 0x0201: 160})
+    appliance = Deciding(link)
+
+    program = "Cooking.Hob.Program.PowerLevel"
+    choosing = hass.async_create_task(coordinator.select_program(HAID, program))
+    setting = hass.async_create_task(coordinator.apply_option(HAID, option, 180))
+    starting = hass.async_create_task(coordinator.start_program(HAID))
+    await asyncio.sleep(0)
+    assert link.programmed == [
+        (0x0109, [], False),
+        (0x0109, [{"uid": 0x0201, "value": 180}], True),
+    ]
+    assert link.written == [(0x0201, 180)]
+    for number in range(3):
+        appliance.take(number)
+    await asyncio.gather(choosing, setting, starting)
+    assert coordinator.data[HAID].selected == program
+
+
+async def test_a_refusal_from_an_appliance_that_has_gone_is_still_a_refusal(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+
+    async def going() -> None:
+        coordinator.async_set_updated_data({})
+        raise HomeConnectRefused("code 526")
+
+    link.deciding = going
+    with pytest.raises(HomeConnectRefused):
+        await coordinator.select_program(HAID, "Cooking.Hob.Program.PowerLevel")
+
+
+async def test_a_programme_refused_is_not_taken_for_the_one_set(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """Starting goes by what is set, and what it takes along is what the
+    appliance holds for that programme, so one it refused must not be it."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    assert coordinator.data[HAID].selected is None
+    link.deciding = AsyncMock(side_effect=HomeConnectRefused("code 526"))
+    with pytest.raises(HomeConnectRefused):
+        await coordinator.select_program(HAID, "Cooking.Hob.Program.PowerLevel")
+    assert coordinator.data[HAID].selected is None
+
+    # Nor where a poll has been round before it was refused.
+    async def after_a_poll() -> None:
+        await coordinator.async_refresh()
+        assert coordinator.data[HAID].selected is not None
+        raise HomeConnectRefused("code 526")
+
+    link.deciding = after_a_poll
+    with pytest.raises(HomeConnectRefused):
+        await coordinator.select_program(HAID, "Cooking.Hob.Program.PowerLevel")
+    assert coordinator.data[HAID].selected is None
+
+
+async def test_a_programme_taken_is_the_one_set_unless_the_appliance_says_other(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """A poll while it decides replaces what is held of the appliance, and
+    what it says of the slot itself is the better word."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    link.deciding = coordinator.async_refresh
+    await coordinator.select_program(HAID, "Cooking.Hob.Program.PowerLevel")
+    assert coordinator.data[HAID].selected == "Cooking.Hob.Program.PowerLevel"
+
+    async def dropping() -> None:
+        # 0x0108 is the selected programme slot.
+        coordinator.apply_locally(HAID, {0x0108: 0})
+
+    link.deciding = dropping
+    await coordinator.select_program(HAID, "Cooking.Hob.Program.PowerLevel")
+    assert coordinator.data[HAID].selected is None
+
+    async def withdrawing() -> None:
+        control = coordinator.local
+        assert control is not None
+        # 0x0109 is the one programme there is.
+        control.described_changes(HAID, {0x0109: {"available": False}}, whole=True)
+
+    link.deciding = withdrawing
+    asking = AsyncMock(return_value=[])
+    with patch.object(coordinator.api, "program_options", asking):
+        await coordinator.select_program(HAID, "Cooking.Hob.Program.PowerLevel")
+    assert not asking.called
+
+
+@pytest.mark.parametrize("error", [HomeConnectRefused, HomeConnectConnectionError])
+async def test_what_is_held_back_while_a_start_is_decided_is_kept(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub], error: type[Exception]
+) -> None:
+    """It did not go with the programme, so it is still to be sent. A start
+    that fails keeps all of it, or the next try would leave a delay out."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    program = "Cooking.Hob.Program.PowerLevel"
+    lock, clock = "BSH.Common.Setting.ChildLock", "BSH.Common.Setting.AlarmClock"
+    coordinator.data[HAID].selected = program
+    coordinator.data[HAID].pending[lock] = True
+
+    async def changing_and_refusing() -> None:
+        coordinator.data[HAID].pending[clock] = 30
+        raise error("code 526")
+
+    coordinator.data[HAID].pending[clock] = 10
+    link.deciding = changing_and_refusing
+    with pytest.raises(error):
+        await coordinator.start_program(HAID)
+    assert coordinator.data[HAID].pending == {lock: True, clock: 30}
+    del coordinator.data[HAID].pending[clock]
+
+    async def holding_back() -> None:
+        coordinator.data[HAID].pending |= {lock: False, clock: 60}
+
+    link.deciding = holding_back
+    await coordinator.start_program(HAID)
+    assert link.programmed[-1] == (0x0109, [{"uid": 0x0102, "value": True}], True)
+    assert coordinator.data[HAID].pending == {lock: False, clock: 60}
+
+
+async def test_a_write_that_fails_any_other_way_is_not_shown_as_done(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """A connection closing under a write raises an error that is not ours."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    coordinator.apply_locally(HAID, {0x0102: False})
+    link.deciding = AsyncMock(side_effect=ConnectionResetError("closing"))
+    key = "BSH.Common.Setting.ChildLock"
+    with pytest.raises(ConnectionResetError):
+        await coordinator.apply_setting(HAID, key, True)
+    assert coordinator.data[HAID].settings[key].value is False
+
+
+LAMP, LEVEL = 0xD005, 0xD006
+
+
+@pytest.fixture
+async def lamp(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> tuple[HomeConnectCoordinator, Stub]:
+    """The same appliance, with a lamp that dims, switched off."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    control = coordinator.local
+    assert control is not None
+    entries = control._known[HAID].entries
+    entries[LAMP] = iddf.Entry(
+        LAMP, "setting", "Cooking.Common.Setting.Lighting", access="readWrite"
+    )
+    entries[LEVEL] = iddf.Entry(
+        LEVEL,
+        "setting",
+        "Cooking.Common.Setting.LightingBrightness",
+        access="readWrite",
+        minimum=10,
+        maximum=100,
+    )
+    control.described_changes(HAID, {}, whole=True)
+    coordinator.apply_locally(HAID, {LAMP: False})
+    await hass.async_block_till_done()
+    return coordinator, link
+
+
+async def _light(hass: HomeAssistant, action: str, **wanted: Any) -> None:
+    await hass.services.async_call(
+        "light", action, {"entity_id": "light.washer_light", **wanted}, blocking=True
+    )
+
+
+@pytest.mark.parametrize("taking", [True, False])
+async def test_a_lamp_reached_directly_goes_on_whatever_else_is_refused(
+    hass: HomeAssistant, lamp: tuple[HomeConnectCoordinator, Stub], taking: bool
+) -> None:
+    """A hood takes no brightness for a lamp that is off, and says so. That is
+    no error, where refusing one it said it takes is."""
+    coordinator, link = lamp
+    assert coordinator.local is not None
+    coordinator.local.described_changes(
+        HAID, {LEVEL: {"available": taking}}, whole=True
+    )
+
+    async def refusing_the_brightness() -> None:
+        if link.written[-1][0] == LEVEL:
+            raise HomeConnectRefused("code 526")
+
+    link.deciding = refusing_the_brightness
+    with pytest.raises(HomeAssistantError) if taking else contextlib.nullcontext():
+        await _light(hass, "turn_on", brightness=255)
+    assert link.written == [(LEVEL, 100), (LAMP, True)]
+    assert state_of(hass, "light.washer_light") == "on"
+
+
+async def test_a_lamp_whose_connection_drops_says_so(
+    hass: HomeAssistant, lamp: tuple[HomeConnectCoordinator, Stub]
+) -> None:
+    """Even over a brightness it was not taking: nothing refused that one."""
+    coordinator, link = lamp
+    assert coordinator.local is not None
+    coordinator.local.described_changes(HAID, {LEVEL: {"available": False}}, whole=True)
+
+    async def dropping_the_brightness() -> None:
+        if link.written[-1][0] == LEVEL:
+            raise HomeConnectConnectionError("the appliance did not say")
+
+    link.deciding = dropping_the_brightness
+    with pytest.raises(HomeAssistantError, match="did not say"):
+        await _light(hass, "turn_on", brightness=255)
+
+
+@pytest.mark.parametrize(("action", "before"), [("turn_on", "off"), ("turn_off", "on")])
+async def test_a_lamp_that_will_not_be_switched_says_so(
+    hass: HomeAssistant,
+    lamp: tuple[HomeConnectCoordinator, Stub],
+    action: str,
+    before: str,
+) -> None:
+    """Even one said not to be taking it just now: it was asked for by name."""
+    coordinator, link = lamp
+    coordinator.apply_locally(HAID, {LAMP: before == "on"})
+    assert coordinator.local is not None
+    coordinator.local.described_changes(HAID, {LAMP: {"available": False}}, whole=True)
+    link.deciding = AsyncMock(side_effect=HomeConnectRefused("code 526"))
+    with pytest.raises(HomeAssistantError, match="526"):
+        await _light(hass, action)
+    assert state_of(hass, "light.washer_light") == before
+
+
+async def test_a_lamp_switched_off_at_once_stays_off(
+    hass: HomeAssistant, lamp: tuple[HomeConnectCoordinator, Stub]
+) -> None:
+    """What switching it on still had to send must not go out after that, nor
+    be left unsent where whoever asked for it is stopped."""
+    _, link = lamp
+    appliance = Deciding(link)
+    on = hass.async_create_task(_light(hass, "turn_on", brightness=255))
+    while len(link.written) < 2:
+        await asyncio.sleep(0)
+    off = hass.async_create_task(_light(hass, "turn_off"))
+    while len(link.written) < 3:
+        await asyncio.sleep(0)
+    assert link.written == [(LEVEL, 100), (LAMP, True), (LAMP, False)]
+    for number in range(3):
+        appliance.take(number)
+    await asyncio.gather(on, off)
+    await hass.async_block_till_done()
+    assert state_of(hass, "light.washer_light") == "off"
+
+
 async def test_choosing_and_starting_a_programme_both_go_on_the_slot(
     hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
 ) -> None:
@@ -717,6 +1239,39 @@ async def test_a_hood_changes_an_option_by_starting_its_programme_again(
     await coordinator.apply_option(HAID, VENTING, STAGES[5])
     assert link.written[-1] == (0xD80C, 5)
     assert len(link.programmed) == 2
+
+
+async def test_a_hood_level_refused_goes_back_to_what_it_was(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """Both levels: the one asked for, and the other that was to go off."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    _venting(coordinator, "readWrite")
+    coordinator.data[HAID].type = "Hood"
+    link.deciding = AsyncMock(side_effect=HomeConnectRefused("code 526"))
+    with pytest.raises(HomeConnectRefused):
+        await coordinator.apply_option(HAID, VENTING, STAGES[5])
+    held = coordinator.data[HAID].options
+    assert (held[VENTING].value, held[INTENSIVE].value) == (STAGES[0], STRONG[1])
+
+
+async def test_a_command_refused_is_said(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """Nothing is shown for a command, so the error is all there is to see."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    abort = "BSH.Common.Command.AbortProgram"
+    coordinator.local.entries(HAID)[0x0205] = iddf.Entry(
+        0x0205, "command", abort, access="writeOnly"
+    )
+    link.deciding = AsyncMock(side_effect=HomeConnectRefused("code 526"))
+    with pytest.raises(HomeConnectRefused):
+        await coordinator.send_command(HAID, "BSH.Common.Command.AcknowledgeEvent")
+    with pytest.raises(HomeConnectRefused):
+        await coordinator.stop_program(HAID)
+    assert link.written == [(0x0104, True), (0x0205, True)]
 
 
 async def test_a_hood_level_turned_off_leaves_the_other_alone(

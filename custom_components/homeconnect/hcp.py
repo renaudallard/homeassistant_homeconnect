@@ -53,12 +53,16 @@ from collections.abc import Callable, Coroutine
 from hashlib import sha256
 from hmac import HMAC
 from hmac import compare_digest as same
-from typing import Any
+from typing import Any, NamedTuple
 
 import aiohttp
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-from .errors import HomeConnectConnectionError, HomeConnectError
+from .errors import (
+    HomeConnectConnectionError,
+    HomeConnectError,
+    HomeConnectRefused,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -124,6 +128,14 @@ PING = 30.0
 # remembered here or the refusal says nothing anyone can act on. A handful is
 # plenty: the answer comes back at once or not at all.
 REMEMBERED = 16
+
+# How long to wait for an appliance to say whether it took a write. The ones
+# seen answer within a second and a half, and the app gives one as long to take
+# a programme.
+ANSWER = 5.0
+
+# Stands for the answer to a write whose conversation ended before it came.
+GONE = object()
 
 Spawn = Callable[[Coroutine[Any, Any, None]], "asyncio.Task[None]"]
 
@@ -263,6 +275,15 @@ def _written(host: str) -> str:
     return f"[{host}]" if ":" in host else host
 
 
+class Note(NamedTuple):
+    """One write, for as long as its answer might come."""
+
+    # What it was setting.
+    what: str
+    # The code it was refused with, nothing where it was taken, or GONE.
+    code: asyncio.Future[Any]
+
+
 class HcpLink:
     """One appliance, talked to directly, for as long as it will answer.
 
@@ -301,7 +322,7 @@ class HcpLink:
         self._msgid = 0
         # What each write we are still waiting on was setting, by the number
         # its message went out with.
-        self._written: dict[int, str] = {}
+        self._written: dict[int, Note] = {}
         self._task: asyncio.Task[None] | None = None
         self._complained = False
 
@@ -351,8 +372,21 @@ class HcpLink:
             finally:
                 self._socket = None
                 self._sid = None
+                self._let_go()
             self._on_connected(False)
             await asyncio.sleep(delay)
+
+    def _let_go(self) -> None:
+        """Stop waiting for answers that can no longer come.
+
+        The notes go too: the numbering starts again with the next
+        conversation, and one left over would be handed to whichever write
+        reuses its number.
+        """
+        for note in self._written.values():
+            if not note.code.done():
+                note.code.set_result(GONE)
+        self._written.clear()
 
     async def _talk(self) -> None:
         """One conversation, from opening the socket to it going quiet."""
@@ -409,7 +443,7 @@ class HcpLink:
         if isinstance(said, dict):
             await self._handle(said)
 
-    def _answered(self, said: dict[str, Any]) -> str | None:
+    def _answered(self, said: dict[str, Any]) -> Note | None:
         """The write this frame is answering, where it is answering one.
 
         An appliance numbers what it says of its own accord from a sequence of
@@ -418,7 +452,7 @@ class HcpLink:
         """
         if said.get("resource") not in WRITTEN_TO:
             return None
-        if said.get("action") != RESPONSE and "code" not in said:
+        if said.get("action") not in (RESPONSE, None):
             return None
         answering = said.get("msgID")
         if not isinstance(answering, int):
@@ -428,18 +462,20 @@ class HcpLink:
     async def _handle(self, said: dict[str, Any]) -> None:
         resource = str(said.get("resource") or "")
         action = str(said.get("action") or "")
+        # Nothing and nought are how an answer says that nothing is wrong.
+        code = said.get("code") or None
         written = self._answered(said)
-        if "code" in said:
+        if written is not None and not written.code.done():
+            written.code.set_result(code)
+        if code is not None:
             if written is not None:
                 # A refused write is the whole of why the thing asked for did
                 # not happen, so it is said plainly rather than left at debug.
                 _LOGGER.warning(
-                    "%s refused to set %s: %s", self._host, written, said["code"]
+                    "%s refused to set %s: %s", self._host, written.what, code
                 )
             else:
-                _LOGGER.debug(
-                    "%s refused %s with %s", self._host, resource, said["code"]
-                )
+                _LOGGER.debug("%s refused %s with %s", self._host, resource, code)
             return
         if action == POST and resource == INITIAL:
             await self._begin(said)
@@ -462,9 +498,7 @@ class HcpLink:
         if not isinstance(first, dict):
             first = {}
         self._msgid = int(first.get("edMsgID", 1))
-        # The numbering starts again here, so a note left over from the last
-        # conversation would be handed to whichever write reuses its number.
-        self._written.clear()
+        self._let_go()
         await self._reply(
             said,
             {
@@ -539,7 +573,7 @@ class HcpLink:
         version: int = 1,
         action: str = GET,
         data: Any = None,
-        written: str | None = None,
+        written: Note | None = None,
     ) -> None:
         """Say one thing, noting what it was setting where it sets anything.
 
@@ -567,18 +601,20 @@ class HcpLink:
         if socket is None or socket.closed:
             raise HomeConnectConnectionError(f"{self._host} is not listening")
         body = json.dumps(message, separators=(",", ":"))
-        if self._sealed is not None:
-            await socket.send_bytes(self._sealed.seal(body))
-        else:
-            await socket.send_str(body)
+        try:
+            if self._sealed is not None:
+                await socket.send_bytes(self._sealed.seal(body))
+            else:
+                await socket.send_str(body)
+        except (aiohttp.ClientError, OSError) as err:
+            raise HomeConnectConnectionError(
+                f"{self._host} could not be told: {err}"
+            ) from err
 
     async def write(self, uid: int, value: Any) -> None:
         """Set one thing on the appliance, by the number it goes by."""
-        await self._ask(
-            VALUES,
-            action=POST,
-            data={"uid": uid, "value": value},
-            written=f"{uid:#06x} to {value!r}",
+        await self._tell(
+            VALUES, {"uid": uid, "value": value}, f"{uid:#06x} to {value!r}"
         )
 
     async def program(
@@ -591,22 +627,44 @@ class HcpLink:
         options to go with it, which may be none.
         """
         resource = ACTIVE if start else SELECTED
-        await self._ask(
+        await self._tell(
             resource,
-            action=POST,
-            data={"program": uid, "options": options},
-            written=f"{resource} to {uid:#06x}",
+            {"program": uid, "options": options},
+            f"{resource} to {uid:#06x}",
         )
 
-    def _remember(self, sent: int, written: str) -> None:
+    async def _tell(self, resource: str, data: Any, what: str) -> None:
+        """Write one thing, and wait to hear whether the appliance took it."""
+        code: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        try:
+            await self._ask(resource, action=POST, data=data, written=Note(what, code))
+            async with asyncio.timeout(ANSWER):
+                refused = await code
+        except TimeoutError:
+            refused = GONE
+        finally:
+            # Nobody waits for it any longer, however this went.
+            code.cancel()
+        if refused is GONE:
+            # It may have been taken all the same. Then the appliance says what
+            # it now holds, and that is shown.
+            raise HomeConnectConnectionError(
+                "the appliance did not say whether it took that"
+            )
+        if refused is not None:
+            raise HomeConnectRefused(f"the appliance refused, with code {refused}")
+
+    def _remember(self, sent: int, written: Note) -> None:
         """What a write was setting, for as long as an answer might come.
 
         An appliance that answers nothing at all would leave a note here for
-        every write ever made, so only the last few are kept.
+        every write ever made, so only the last few are kept, and any that is
+        still waited for.
         """
         self._written[sent] = written
-        while len(self._written) > REMEMBERED:
-            del self._written[next(iter(self._written))]
+        for number in list(self._written)[:-REMEMBERED]:
+            if self._written[number].code.done():
+                del self._written[number]
 
     async def refresh(self) -> None:
         """Ask again for everything it is holding."""

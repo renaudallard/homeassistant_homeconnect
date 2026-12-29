@@ -43,7 +43,9 @@ only arranged when something happened that the stream cannot describe.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -316,6 +318,17 @@ class Appliance:
         return True if told is None else bool(told.value)
 
 
+# What stands for a thing the appliance has never said anything of.
+UNSAID = object()
+
+
+@dataclass(eq=False)
+class _Change:
+    """One thing asked of an appliance, by what was there before it."""
+
+    before: Any
+
+
 class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
     """Holds the state of every appliance on one account."""
 
@@ -359,6 +372,9 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         # The point in a cycle each appliance was last asked for its commands
         # at, while it is still there.
         self._asked_at: dict[str, str] = {}
+        # What appliances reached directly have not said yes or no to yet, by
+        # the appliance and the key, in the order it was asked.
+        self._undecided: defaultdict[tuple[str, str], list[_Change]] = defaultdict(list)
         # Which of the appliances due another look need the whole of it rather
         # than only what it will run.
         self._thoroughly: set[str] = set()
@@ -632,6 +648,10 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
                     sorted_out.selected or "nothing",
                 )
             appliance.selected = sorted_out.selected
+            self._undecided.pop((haid, "selected"), None)
+        # Its own word stands, whatever becomes of what was asked before it.
+        for key in (*sorted_out.settings, *sorted_out.options):
+            self._undecided.pop((haid, key), None)
         self.async_set_updated_data(self.data)
 
     @callback
@@ -895,6 +915,58 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
 
     # Setting things, which every entity that can be set goes through
 
+    @contextmanager
+    def _showing(
+        self,
+        haid: str,
+        part: Callable[[Appliance], dict[str, Any]],
+        asked: dict[str, Any],
+    ) -> Iterator[None]:
+        """Show what was asked for while an appliance reached directly decides.
+
+        It goes in before the answer, since the appliance can say what it made
+        of it first, and that stands. Refused, what was there comes back,
+        again unless the appliance has said something since.
+        """
+        held = part(self.data[haid])
+        changes = {key: _Change(held.get(key, UNSAID)) for key in asked}
+        for key, change in changes.items():
+            self._undecided[haid, key].append(change)
+        held.update(asked)
+        self.async_set_updated_data(self.data)
+        try:
+            yield
+        except BaseException:
+            # A poll may have been round, and even found the appliance gone.
+            now = self.data.get(haid)
+            held = part(now) if now is not None else {}
+            for key, change in changes.items():
+                self._undo(held, key, change, self._undecided[haid, key])
+            self.async_set_updated_data(self.data)
+            raise
+        for key, change in changes.items():
+            # Taken, so whatever was asked before it no longer matters.
+            waiting = self._undecided[haid, key]
+            if change in waiting:
+                del waiting[: waiting.index(change) + 1]
+
+    @staticmethod
+    def _undo(
+        held: dict[str, Any], key: str, change: _Change, waiting: list[_Change]
+    ) -> None:
+        """Take back one change, unless something has settled it since."""
+        if change not in waiting:
+            return
+        at = waiting.index(change)
+        if at + 1 < len(waiting):
+            # Another was asked for on top of it, and is still on show.
+            waiting[at + 1].before = change.before
+        elif change.before is UNSAID:
+            held.pop(key, None)
+        else:
+            held[key] = change.before
+        del waiting[at]
+
     async def apply_setting(self, haid: str, key: str, value: Any) -> None:
         """Change one of the appliance's own settings.
 
@@ -903,13 +975,13 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         there showing what it was before. So what was asked for is written in
         straight away and the stream corrects it if the appliance disagreed.
         """
+        asked = _asked_for(self.data[haid].model.settings.get(key), value)
         if (local := self._local_for(haid)) is not None:
-            await local.write(haid, key, value)
-        else:
-            await self.api.set_setting(haid, key, value)
-        self.data[haid].settings[key] = _asked_for(
-            self.data[haid].model.settings.get(key), value
-        )
+            with self._showing(haid, lambda one: one.settings, {key: asked}):
+                await local.write(haid, key, value)
+            return
+        await self.api.set_setting(haid, key, value)
+        self.data[haid].settings[key] = asked
         self.async_set_updated_data(self.data)
 
     async def send_command(self, haid: str, key: str) -> None:
@@ -925,8 +997,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
 
         An option that can only be given as a programme starts is held here
         until it does, since the cloud takes it, answers as though it worked
-        and quietly ignores it. A hood reached directly does the same with any
-        option of a running programme, which is why it is started again.
+        and quietly ignores it.
         """
         appliance = self.data[haid]
         described = appliance.option(key)
@@ -934,26 +1005,41 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
             appliance.pending[key] = value
             self.async_set_updated_data(self.data)
             return
-        sent = {key: value}
         if (local := self._local_for(haid)) is not None:
-            if appliance.type == HOOD and (running := appliance.active) is not None:
-                sent = _with_other_fan_off(appliance, key, value)
-                await local.program(
-                    haid,
-                    running,
-                    sent,
-                    start=True,
-                    extra=carried_options(appliance, running),
-                )
-            else:
-                await local.write(haid, key, value)
-        else:
-            await self.api.set_option(
-                haid, ACTIVE if appliance.running else SELECTED, key, value
-            )
-        for name, asked in sent.items():
-            appliance.options[name] = _asked_for(appliance.option(name), asked)
+            await self._option_locally(local, appliance, key, value)
+            return
+        await self.api.set_option(
+            haid, ACTIVE if appliance.running else SELECTED, key, value
+        )
+        appliance.options[key] = _asked_for(described, value)
         self.async_set_updated_data(self.data)
+
+    async def _option_locally(
+        self, local: LocalControl, appliance: Appliance, key: str, value: Any
+    ) -> None:
+        """Set one option on an appliance talked to directly.
+
+        A hood takes any option of a running programme, answers as though it
+        worked and quietly ignores it, so its programme is started again.
+        """
+        running = appliance.active if appliance.type == HOOD else None
+        sent = {key: value}
+        if running is not None:
+            sent = _with_other_fan_off(appliance, key, value)
+        asked = {
+            name: _asked_for(appliance.option(name), one) for name, one in sent.items()
+        }
+        with self._showing(appliance.id, lambda one: one.options, asked):
+            if running is None:
+                await local.write(appliance.id, key, value)
+                return
+            await local.program(
+                appliance.id,
+                running,
+                sent,
+                start=True,
+                extra=carried_options(appliance, running),
+            )
 
     async def select_program(self, haid: str, program: str) -> None:
         """Set the programme the appliance will run next.
@@ -962,31 +1048,24 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         programme only by starting it, so there picking one starts it.
         """
         appliance = self.data[haid]
-        local = self._local_for(haid)
-        if (
-            local is not None
-            and appliance.type == HOOD
-            and not local.holds_programmes(haid)
-        ):
-            await self._start_locally(local, appliance, program)
-        elif local is not None:
-            await local.program(
-                haid,
-                program,
-                {},
-                start=False,
-                extra=carried_options(appliance, program),
-            )
-        else:
-            await self.api.set_program(haid, SELECTED, program, [])
+        if (local := self._local_for(haid)) is not None:
+            # Read before the programme is shown, since after that what the
+            # appliance reports would pass for this programme's own.
+            carried = carried_options(appliance, program)
+            with self._showing(haid, vars, {"selected": program}):
+                if appliance.type == HOOD and not local.holds_programmes(haid):
+                    await self._start_locally(local, appliance, program, carried)
+                else:
+                    await local.program(haid, program, {}, start=False, extra=carried)
+            # Only the cloud is looked at again: an appliance reached directly
+            # pushes the change back itself, and a look would spend cloud quota
+            # and overwrite the local view with the cloud's laggier one.
+            return
+        await self.api.set_program(haid, SELECTED, program, [])
         appliance.selected = program
         await self._read_options(appliance, program)
         self.async_set_updated_data(self.data)
-        # Only the cloud is looked at again: an appliance reached directly
-        # pushes the change back itself, and a look would spend cloud quota and
-        # overwrite the local view with the cloud's laggier one.
-        if local is None:
-            self._look_again(haid)
+        self._look_again(haid)
 
     async def start_program(self, haid: str) -> None:
         """Start whatever the appliance is set to do, with what was held back."""
@@ -995,7 +1074,9 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         if program is None:
             raise HomeConnectError("nothing is selected to start")
         if (local := self._local_for(haid)) is not None:
-            await self._start_locally(local, appliance, program)
+            await self._start_locally(
+                local, appliance, program, carried_options(appliance, program)
+            )
             return
         options = [
             {"key": key, "value": value} for key, value in appliance.pending.items()
@@ -1005,23 +1086,28 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         self._look_again(haid)
 
     async def _start_locally(
-        self, local: LocalControl, appliance: Appliance, program: str
+        self,
+        local: LocalControl,
+        appliance: Appliance,
+        program: str,
+        carried: dict[str, Any],
     ) -> None:
         """Start a programme on an appliance talked to directly.
 
         Whatever was held back travels with the programme, which is what the
         slot takes: the programme and the set of options it is to run with, in
-        one message. A copy is taken so an option arriving mid-write does not
-        change what is being sent.
+        one message. It is let go of as it is sent, so that an option arriving
+        mid-write waits for the next start, and is held again where the start
+        fails, so that trying again does not leave it out.
         """
-        await local.program(
-            appliance.id,
-            program,
-            dict(appliance.pending),
-            start=True,
-            extra=carried_options(appliance, program),
-        )
+        sent = dict(appliance.pending)
         appliance.pending.clear()
+        try:
+            await local.program(appliance.id, program, sent, start=True, extra=carried)
+        except Exception:
+            for key, value in sent.items():
+                appliance.pending.setdefault(key, value)
+            raise
 
     async def stop_program(self, haid: str) -> None:
         """Stop whatever the appliance is doing.

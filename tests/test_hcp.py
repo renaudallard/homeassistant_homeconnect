@@ -39,18 +39,23 @@ import logging
 from base64 import urlsafe_b64encode
 from collections.abc import AsyncGenerator
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlparse
 
 import aiohttp
 import pytest
 from aiohttp import web
 
-from custom_components.homeconnect.errors import HomeConnectError
+from custom_components.homeconnect.errors import (
+    HomeConnectConnectionError,
+    HomeConnectError,
+    HomeConnectRefused,
+)
 from custom_components.homeconnect.hcp import (
     CIPHERS,
     REMEMBERED,
     HcpLink,
+    Note,
     Sealed,
     context,
 )
@@ -143,9 +148,11 @@ class Appliance:
         # The names of the headers it was opened with.
         self.headers: set[str] = set()
         self.ready = asyncio.Event()
-        # What it answers when told to set something. A real one that takes it
-        # says nothing at all, which is what none here means.
+        # What it answers when told to set something. One that takes it answers
+        # with no code, which is what none here means.
         self.refusal: int | None = None
+        # Whether it hangs up on a write rather than answer it.
+        self.hangs_up = False
         self._end = TheirEnd(PSK, VECTOR)
 
     async def _say(self, socket: web.WebSocketResponse, said: dict[str, Any]) -> None:
@@ -185,19 +192,21 @@ class Appliance:
                     },
                 )
                 self.ready.set()
-            if said.get("resource") == "/ro/values" and self.refusal is not None:
-                # A refusal carries the number of the message it is answering
-                # and a code, and nothing else at all.
-                await self._say(
-                    socket,
-                    {
-                        "sID": 4242,
-                        "msgID": said["msgID"],
-                        "resource": "/ro/values",
-                        "version": 1,
-                        "code": self.refusal,
-                    },
-                )
+            if said.get("action") == "POST" and self.hangs_up:
+                break
+            if said.get("action") == "POST":
+                # An answer carries the number of the message it is answering,
+                # and a code where it is a refusal, and nothing else at all.
+                answer = {
+                    "sID": 4242,
+                    "msgID": said["msgID"],
+                    "resource": said["resource"],
+                    "version": 1,
+                    "action": "RESPONSE",
+                }
+                if self.refusal is not None:
+                    answer["code"] = self.refusal
+                await self._say(socket, answer)
         return socket
 
 
@@ -384,12 +393,141 @@ async def test_an_appliance_refusing_a_write_says_what_it_refused(
     running(link)
     async with asyncio.timeout(10):
         await pretend.ready.wait()
-        await link.write(0x1401, True)
-        while "refused to set" not in caplog.text:
-            await asyncio.sleep(0.01)
+        with pytest.raises(HomeConnectRefused, match="400"):
+            await link.write(0x1401, True)
+        assert "refused to set 0x1401 to True: 400" in caplog.text
+        with pytest.raises(HomeConnectRefused, match="400"):
+            await link.program(0x2004, [], start=False)
     await link.stop()
 
+    assert "refused to set /ro/selectedProgram to 0x2004: 400" in caplog.text
+
+
+async def test_each_write_gets_the_answer_that_is_its_own(
+    session: aiohttp.ClientSession,
+) -> None:
+    """Several can be waiting at once, and answers need not come in order."""
+    link = HcpLink(session, "hob", KEY, IV, lambda _v: None, lambda _c: None)
+
+    def answer(number: int, **said: Any) -> Any:
+        return link._handle(
+            {"msgID": number, "resource": "/ro/values", "action": "RESPONSE", **said}
+        )
+
+    async with asyncio.timeout(10):
+        with patch.object(link, "_write", AsyncMock()):
+            first, second, third = (
+                asyncio.create_task(link.write(number, True)) for number in range(3)
+            )
+            await asyncio.sleep(0)
+            await answer(2)
+            await third
+            await answer(1, code=526)
+            with pytest.raises(HomeConnectRefused, match="526"):
+                await second
+            assert not first.done()
+            await answer(0)
+            await first
+    assert link._written == {}
+
+
+async def test_an_appliance_that_never_answers_is_not_taken_for_a_yes(
+    session: aiohttp.ClientSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """It is waited for a while and no longer. A refusal arriving after that
+    is still named in the log."""
+    link = HcpLink(session, "hob", KEY, IV, lambda _v: None, lambda _c: None)
+    with (
+        patch.object(link, "_write", AsyncMock()),
+        patch("custom_components.homeconnect.hcp.ANSWER", 0.05),
+    ):
+        async with asyncio.timeout(10):
+            with pytest.raises(HomeConnectConnectionError, match="did not say"):
+                await link.write(0x1401, True)
+    await link._handle({"msgID": 0, "resource": "/ro/values", "code": 400})
     assert "refused to set 0x1401 to True: 400" in caplog.text
+
+
+@pytest.mark.parametrize("theirs", [True, False])
+async def test_a_conversation_ending_ends_the_wait(
+    appliance: tuple[Appliance, int], session: aiohttp.ClientSession, theirs: bool
+) -> None:
+    """Whether the appliance hangs up on the write or the entry is unloaded
+    under it, nobody is left waiting for an answer that cannot come. It may
+    well have been taken, so it is not called a refusal, nor a success."""
+    pretend, port = appliance
+    link = link_to(session, port)
+    running(link)
+    with patch("custom_components.homeconnect.hcp.ANSWER", 60):
+        async with asyncio.timeout(10):
+            await pretend.ready.wait()
+            if theirs:
+                pretend.hangs_up = True
+                with pytest.raises(HomeConnectConnectionError, match="did not say"):
+                    await link.write(0x1401, True)
+            else:
+                with patch.object(link, "_write", AsyncMock()):
+                    writing = asyncio.create_task(link.write(0x1401, True))
+                    await asyncio.sleep(0)
+                    assert not writing.done()
+                    await link.stop()
+                    with pytest.raises(HomeConnectConnectionError, match="did not say"):
+                        await writing
+    assert link._written == {}
+    await link.stop()
+
+
+@pytest.mark.parametrize("sealed", [True, False])
+@pytest.mark.parametrize(
+    "error", [aiohttp.ClientConnectionResetError("closing"), OSError("gone")]
+)
+async def test_a_write_that_cannot_be_sent_is_an_error_of_ours(
+    session: aiohttp.ClientSession, sealed: bool, error: Exception
+) -> None:
+    """A connection on its way down takes nothing more, and raises its own
+    kind of error, which nothing above this would know what to do with."""
+    link = HcpLink(session, "hob", KEY, IV, lambda _v: None, lambda _c: None)
+    if not sealed:
+        link._sealed = None
+    failing = AsyncMock(side_effect=error)
+    link._socket = Mock(closed=False, send_bytes=failing, send_str=failing)
+    with pytest.raises(HomeConnectConnectionError, match="could not be told"):
+        await link.write(0x1401, True)
+    assert failing.await_count == 1
+
+
+@pytest.mark.parametrize(
+    ("said", "refused"),
+    [
+        ({}, False),
+        ({"code": None}, False),
+        ({"code": 0}, False),
+        ({"code": 200}, True),
+        ({"code": 526}, True),
+        ({"action": "NOTIFY", "code": 526}, None),
+        ({"action": "NOTIFY"}, None),
+    ],
+)
+async def test_what_counts_as_an_answer(
+    session: aiohttp.ClientSession, said: dict[str, Any], refused: bool | None
+) -> None:
+    """Any code but nought is a refusal, and only an answer gives one. What an
+    appliance says of its own accord can carry the same number."""
+    link = HcpLink(session, "hob", KEY, IV, lambda _v: None, lambda _c: None)
+    with patch.object(link, "_write", AsyncMock()):
+        writing = asyncio.create_task(link.write(0x1401, True))
+        await asyncio.sleep(0)
+        frame = {"msgID": 0, "resource": "/ro/values", "action": "RESPONSE"}
+        await link._handle({**frame, **said})
+        await asyncio.sleep(0)
+    if refused is None:
+        assert not writing.done()
+        writing.cancel()
+    elif refused:
+        with pytest.raises(HomeConnectRefused, match=str(said["code"])):
+            await writing
+    else:
+        await writing
 
 
 async def test_a_refusal_of_something_we_never_wrote_blames_no_write(
@@ -434,8 +572,9 @@ async def test_a_write_is_noted_before_it_goes_out(
     link = HcpLink(session, "hob", KEY, IV, lambda _v: None, lambda _c: None)
     noted: list[dict[int, str]] = []
 
-    async def watching(_message: dict[str, Any]) -> None:
-        noted.append(dict(link._written))
+    async def watching(message: dict[str, Any]) -> None:
+        noted.append({number: note.what for number, note in link._written.items()})
+        await link._handle({**message, "action": "RESPONSE", "data": None})
 
     with patch.object(link, "_write", watching):
         await link.write(0x1401, True)
@@ -443,22 +582,69 @@ async def test_a_write_is_noted_before_it_goes_out(
 
     assert noted == [
         {0: "0x1401 to True"},
-        {0: "0x1401 to True", 1: "/ro/selectedProgram to 0x2004"},
+        {1: "/ro/selectedProgram to 0x2004"},
     ]
 
 
-def test_only_the_last_few_writes_are_kept_to_name_a_refusal(
+async def test_a_write_from_before_the_conversation_is_not_blamed_in_it(
+    session: aiohttp.ClientSession,
+) -> None:
+    """One tried while nothing was open leaves its number behind, and the
+    numbering starts again with the next conversation."""
+    link = HcpLink(session, "hob", KEY, IV, lambda _v: None, lambda _c: None)
+    with pytest.raises(HomeConnectError, match="not listening"):
+        await link.write(0x1401, True)
+    with patch.object(link, "_write", AsyncMock()):
+        await link._handle(
+            {
+                "sID": 1,
+                "msgID": 7,
+                "resource": "/ei/initialValues",
+                "version": 2,
+                "action": "POST",
+                "data": [{"edMsgID": 0}],
+            }
+        )
+    assert link._written == {}
+
+
+async def test_only_the_last_few_writes_are_kept_to_name_a_refusal(
     session: aiohttp.ClientSession,
 ) -> None:
     """An appliance that never answers would otherwise leave a note here for
     every write ever made, and the notes are only there to name a refusal."""
     link = HcpLink(session, "hob", KEY, IV, lambda _v: None, lambda _c: None)
     for number in range(REMEMBERED + 5):
-        link._remember(number, f"{number:#06x} to True")
+        code = asyncio.get_running_loop().create_future()
+        code.cancel()
+        link._remember(number, Note(f"{number:#06x} to True", code))
 
     assert len(link._written) == REMEMBERED
     # The oldest go first, so the newest write can always be named.
     assert min(link._written) == 5
+
+
+async def test_no_write_still_waited_for_is_forgotten(
+    session: aiohttp.ClientSession,
+) -> None:
+    """However many go out at once, as a scene can. Otherwise the first of
+    them would be said to have had no answer, when it did."""
+    link = HcpLink(session, "hob", KEY, IV, lambda _v: None, lambda _c: None)
+    many = REMEMBERED * 2
+    with patch.object(link, "_write", AsyncMock()):
+        writes = [asyncio.create_task(link.write(0x1401, True)) for _ in range(many)]
+        await asyncio.sleep(0)
+        for number in range(many):
+            await link._handle(
+                {"msgID": number, "resource": "/ro/values", "action": "RESPONSE"}
+            )
+        await asyncio.gather(*writes)
+
+    # One that never went out is waited for by nobody.
+    for _ in range(many):
+        with pytest.raises(HomeConnectError, match="not listening"):
+            await link.write(0x1401, True)
+    assert len(link._written) == REMEMBERED
 
 
 async def test_writing_to_an_appliance_that_is_not_listening_says_so(
