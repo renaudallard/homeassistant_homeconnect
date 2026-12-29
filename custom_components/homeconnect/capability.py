@@ -365,6 +365,14 @@ class Lamp:
     custom: str = "BSH.Common.EnumType.AmbientLightColor.CustomColor"
 
 
+# Two of the commands only make sense at one point in a cycle. Pressing
+# resume on a machine that is not paused is a refusal waiting to happen, and
+# the appliance says plainly enough which point it is at.
+COMMAND_WHEN = {
+    "BSH.Common.Command.PauseProgram": frozenset({"Run"}),
+    "BSH.Common.Command.ResumeProgram": frozenset({"Pause"}),
+}
+
 LAMPS: tuple[Lamp, ...] = (
     Lamp(
         on="Cooking.Common.Setting.Lighting",

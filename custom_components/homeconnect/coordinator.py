@@ -31,7 +31,9 @@ model of appliance can do is fixed: which settings it has, what each will take,
 what a programme can be adjusted by. What it is doing changes by the minute.
 The first is read once and kept between restarts, because reading it costs a
 call for every setting an appliance has and the answer would be the same every
-time. The second is pushed as it happens and only polled as a backstop.
+time. Pause and resume are the exception: an idle oven is reported to list
+neither, so they are asked for until it has. The second is pushed as it
+happens and only polled as a backstop.
 
 The cloud counts every call against a quota, so the aim throughout is to ask
 as little as possible: the stream carries the changes, and a fresh look is
@@ -55,17 +57,20 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import ACTIVE, SELECTED, HomeConnectApi
 from .capability import (
+    COMMAND_WHEN,
     OPTION,
     POWER_STATE,
     SETTING,
     Feature,
     Reading,
     feature,
+    leaf,
     reading,
 )
 from .const import CONF_TRANSPORT, DOMAIN, LOCAL, MIXED
 from .errors import (
     HomeConnectAuthError,
+    HomeConnectConnectionError,
     HomeConnectError,
     HomeConnectTooManyRequests,
 )
@@ -348,6 +353,9 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         self._models: dict[str, Model] = {}
         self._streaming = False
         self._settling: dict[str, CALLBACK_TYPE] = {}
+        # The point in a cycle each appliance was last asked for its commands
+        # at, while it is still there.
+        self._asked_at: dict[str, str] = {}
         # Which of the appliances due another look need the whole of it rather
         # than only what it will run.
         self._thoroughly: set[str] = set()
@@ -652,9 +660,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         """Which programmes are on offer, which one is set, and its options."""
         haid = appliance.id
         offered = await self.api.available_programs(haid)
-        appliance.programs = tuple(
-            str(found["key"]) for found in offered if found.get("key")
-        )
+        appliance.programs = _keys(offered)
         active = await self.api.program(haid, ACTIVE)
         selected = await self.api.program(haid, SELECTED)
         appliance.program_names = _named(offered) | _named([active, selected])
@@ -667,6 +673,37 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         appliance.options = _option_values(selected) | _option_values(active)
         if appliance.program is not None:
             await self._read_options(appliance, appliance.program)
+        await self._read_commands(appliance)
+
+    async def _read_commands(self, appliance: Appliance) -> None:
+        """Ask again for a command that belongs to where the cycle now is.
+
+        An oven described while it was idle is reported to be missing pause
+        and resume, and nothing documents when they are listed. Each time it
+        runs or pauses it is asked once more, until they are known. What was
+        learnt before is kept.
+        """
+        state = appliance.status.get(OPERATION_STATE)
+        point = leaf(str(state.value)) if state is not None else ""
+        model = appliance.model
+        if not any(
+            point in points and key not in model.commands
+            for key, points in COMMAND_WHEN.items()
+        ):
+            self._asked_at.pop(appliance.id, None)
+            return
+        # Without remote control it takes no command, so the answer would not
+        # be the one to go by.
+        if not appliance.remote_control or self._asked_at.get(appliance.id) == point:
+            return
+        try:
+            found = _keys(await self.api.commands(appliance.id))
+        except HomeConnectConnectionError as err:
+            # The rest has been read by now and is worth keeping without it.
+            _LOGGER.debug("could not ask %s for commands: %s", appliance.name, err)
+            return
+        model.commands = tuple(dict.fromkeys((*model.commands, *found)))
+        self._asked_at[appliance.id] = point
 
     async def _read_options(self, appliance: Appliance, program: str) -> None:
         """What one programme can be adjusted by, if we do not already know."""
@@ -712,11 +749,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
             found = feature(described or listed, SETTING)
             if found is not None:
                 model.settings[key] = found
-        model.commands = tuple(
-            str(found["key"])
-            for found in await self.api.commands(haid)
-            if found.get("key")
-        )
+        model.commands = _keys(await self.api.commands(haid))
         model.described = True
 
     # What the stream says
@@ -994,6 +1027,11 @@ def _features(described: list[dict[str, Any]], kind: str) -> dict[str, Feature]:
     """A list of descriptions as the features they describe."""
     found = (feature(node, kind) for node in described)
     return {one.key: one for one in found if one is not None}
+
+
+def _keys(described: list[dict[str, Any]]) -> tuple[str, ...]:
+    """What a list of descriptions describes, by key alone."""
+    return tuple(str(found["key"]) for found in described if found.get("key"))
 
 
 def _named(described: Sequence[dict[str, Any] | None]) -> dict[str, str]:

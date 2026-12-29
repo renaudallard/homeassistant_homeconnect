@@ -28,9 +28,13 @@
 
 from __future__ import annotations
 
+import copy
 from datetime import timedelta
+from typing import Any
+from unittest.mock import patch
 
 import pytest
+from aiohttp import ClientError
 from homeassistant.core import HomeAssistant, State
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
@@ -39,7 +43,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 from custom_components.homeconnect.coordinator import SETTLE, HomeConnectCoordinator
 from custom_components.homeconnect.events import Event
 
-from .common import set_up, state_of
+from .common import API, entry, fixture, serve, set_up, state_of
 
 HAID = "BOSCH-WAV28MH0GB-1234567890AB"
 
@@ -337,3 +341,173 @@ async def test_a_programme_change_asks_only_what_moved_with_it(
     asked = [str(url) for _, url, _, _ in aioclient_mock.mock_calls[so_far:]]
     assert any(one.endswith("/programs/available") for one in asked)
     assert not any(one.endswith("/status") for one in asked)
+
+
+PAUSE = "BSH.Common.Command.PauseProgram"
+RESUME = "BSH.Common.Command.ResumeProgram"
+
+
+class Offering:
+    """A washer that lists only the commands it would take at that moment."""
+
+    def __init__(self, hass: HomeAssistant, mock: AiohttpClientMocker) -> None:
+        self._hass = hass
+        self._mock = mock
+        # What asking for the commands comes back with, where that fails.
+        self.failing: dict[str, Any] | None = None
+        self.coordinator: HomeConnectCoordinator
+
+    def _serve(self, state: str, *commands: str) -> None:
+        described = copy.deepcopy(fixture("washer"))
+        described["commands"] = [{"key": key} for key in commands]
+        described["status"] = [self._at(state)]
+        self._mock.clear_requests()
+        if self.failing is not None:
+            self._mock.get(f"{API}/homeappliances/{HAID}/commands", **self.failing)
+        serve(self._mock, [described])
+
+    @staticmethod
+    def _at(state: str) -> dict[str, object]:
+        return item(
+            "BSH.Common.Status.OperationState",
+            f"BSH.Common.EnumType.OperationState.{state}",
+        )
+
+    def asked(self) -> int:
+        """How often the commands were asked for since the last move."""
+        return sum(
+            str(url).endswith("/commands") for _, url, _, _ in self._mock.mock_calls
+        )
+
+    async def start(self, *commands: str) -> None:
+        self._serve("Ready", *commands)
+        made = entry(self._hass)
+        with patch("custom_components.homeconnect.HomeConnectStream.start"):
+            await self._hass.config_entries.async_setup(made.entry_id)
+            await self._hass.async_block_till_done()
+        self.coordinator = made.runtime_data.coordinator
+
+    async def now(self, state: str, *commands: str, remote: bool = True) -> int:
+        """Move on to a state, and say how often the commands were asked for."""
+        self._serve(state, *commands)
+        self.coordinator.apply(
+            Event(
+                "STATUS",
+                HAID,
+                {
+                    "items": [
+                        item("BSH.Common.Status.RemoteControlActive", remote),
+                        self._at(state),
+                    ]
+                },
+            )
+        )
+        await self._hass.async_block_till_done()
+        async_fire_time_changed(
+            self._hass, dt_util.utcnow() + timedelta(seconds=SETTLE + 1)
+        )
+        await self._hass.async_block_till_done()
+        return self.asked()
+
+
+async def test_a_command_not_offered_while_idle_turns_up_when_it_is(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """The list is of what it would take just then, so one first read while
+    nothing was running has no pause in it, and one read while running has no
+    resume. Neither would ever turn up if it was only read the once."""
+    washer = Offering(hass, aioclient_mock)
+    await washer.start("BSH.Common.Command.OpenDoor")
+    assert hass.states.get("button.washer_pause_programme") is None
+
+    assert await washer.now("Run", PAUSE) == 1
+    assert state_of(hass, "button.washer_pause_programme") != "unavailable"
+    assert await washer.now("Pause", RESUME) == 1
+    assert state_of(hass, "button.washer_resume_programme") != "unavailable"
+    assert state_of(hass, "button.washer_pause_programme") == "unavailable"
+
+    # Both are known from here on, and nothing it once offered was forgotten.
+    assert await washer.now("Run", PAUSE) == 0
+    assert await washer.now("Pause", RESUME) == 0
+    assert washer.coordinator.data[HAID].model.commands == (
+        "BSH.Common.Command.OpenDoor",
+        PAUSE,
+        RESUME,
+    )
+    # Written down at the next poll, so a restart need not learn it again.
+    await washer.coordinator.async_refresh()
+    stored = await washer.coordinator._store.async_load()
+    assert stored is not None
+    assert PAUSE in stored["WAV28MH0GB/01"]["commands"]
+
+
+async def test_an_appliance_with_no_pause_is_asked_once_each_time_it_runs(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Every look counts against the day's quota, and there is one for each
+    event that moves the cycle on and one for each poll."""
+    washer = Offering(hass, aioclient_mock)
+    await washer.start()
+    assert await washer.now("Ready") == 0
+    assert await washer.now("Run") == 1
+    assert await washer.now("Run") == 0
+    await washer.coordinator.async_refresh()
+    await washer.coordinator.async_refresh()
+    assert washer.asked() == 0
+    assert await washer.now("Finished") == 0
+    assert await washer.now("Run") == 1
+
+
+async def test_commands_wait_for_remote_control(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Without it an appliance takes no command, and an answer saying so must
+    not be the one that stands for the rest of the cycle."""
+    washer = Offering(hass, aioclient_mock)
+    await washer.start()
+    assert await washer.now("Run", remote=False) == 0
+    assert await washer.now("Run", PAUSE) == 1
+    assert state_of(hass, "button.washer_pause_programme") != "unavailable"
+
+
+@pytest.mark.parametrize(
+    ("failing", "refused"),
+    [
+        ({"status": 404}, True),
+        ({"status": 409, "json": {"error": {"key": "SDK.Error"}}}, True),
+        ({"status": 429}, False),
+        ({"status": 500}, False),
+        ({"text": "<html>"}, False),
+        ({"json": []}, False),
+        ({"exc": TimeoutError()}, False),
+        ({"exc": ClientError()}, False),
+    ],
+)
+async def test_not_being_told_the_commands_costs_nothing_else(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    failing: dict[str, Any],
+    refused: bool,
+) -> None:
+    """It is the last thing asked and the least of it. The rest of what was
+    read stays, and what was known of the commands does too. One that failed
+    is asked again at the next look, and one refused as it next pauses or
+    runs."""
+    washer = Offering(hass, aioclient_mock)
+    await washer.start("BSH.Common.Command.OpenDoor")
+    washer.failing = failing
+    washer._serve("Run", PAUSE)
+    await washer.coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert washer.asked() == 1
+    assert state_of(hass, "sensor.washer_operation_state") == "Run"
+    assert washer.coordinator.data[HAID].model.commands == (
+        "BSH.Common.Command.OpenDoor",
+    )
+
+    washer.failing = None
+    assert await washer.now("Run", PAUSE) == (0 if refused else 1)
+    if refused:
+        await washer.now("Finished")
+        assert await washer.now("Run", PAUSE) == 1
+    assert state_of(hass, "button.washer_pause_programme") != "unavailable"

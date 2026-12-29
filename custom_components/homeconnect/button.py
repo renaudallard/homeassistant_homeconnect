@@ -47,18 +47,10 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import names
-from .capability import leaf
+from .capability import COMMAND_WHEN, leaf
 from .coordinator import ABORT, OPERATION_STATE, HomeConnectCoordinator
 from .entity import HomeConnectEntity, follow
 from .errors import HomeConnectError
-
-# Two of the commands only make sense at one point in a cycle. Pressing
-# resume on a machine that is not paused is a refusal waiting to happen, and
-# the appliance says plainly enough which point it is at.
-WHEN = {
-    "BSH.Common.Command.PauseProgram": frozenset({"Run"}),
-    "BSH.Common.Command.ResumeProgram": frozenset({"Pause"}),
-}
 
 START = "start"
 STOP = "stop"
@@ -190,7 +182,7 @@ class CommandButton(HomeConnectButton):
         # says it will take at the moment.
         if self._key not in appliance.model.commands:
             return False
-        wanted = WHEN.get(self._key)
+        wanted = COMMAND_WHEN.get(self._key)
         if wanted is None:
             return True
         state = appliance.status.get(OPERATION_STATE)
