@@ -187,7 +187,7 @@ class Model:
 
 def carried_options(appliance: Appliance, program: str) -> dict[str, Any]:
     """What the programme is set to run with, for an appliance that wants
-    every option named on start. Whether it does is the description's to say,
+    every option named with it. Whether it does is the description's to say,
     so local control decides whether these go.
 
     The readings belong to the programme the appliance is on. Another one
@@ -970,7 +970,13 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         ):
             await self._start_locally(local, appliance, program)
         elif local is not None:
-            await local.program(haid, program, {}, start=False)
+            await local.program(
+                haid,
+                program,
+                {},
+                start=False,
+                extra=carried_options(appliance, program),
+            )
         else:
             await self.api.set_program(haid, SELECTED, program, [])
         appliance.selected = program

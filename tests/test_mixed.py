@@ -34,11 +34,13 @@ and only it says so.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -713,3 +715,101 @@ async def test_an_address_given_is_opened_on_the_usual_port(
     assert control is not None
     known = local.Known(key="AAAA", iv=iv, entries={})
     assert control._make(WASHER, known, local.Where(host)).url == url
+
+
+@pytest.mark.parametrize("answering", ["yes", "no", "never"])
+async def test_a_description_kept_before_is_renewed_and_nothing_else_is_lost(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    hass_storage: dict[str, Any],
+    answering: str,
+) -> None:
+    """The account cannot say where an appliance is, and one that is quiet
+    could not be found again. An account that is down keeps nobody waiting."""
+    serve(aioclient_mock, [fixture("washer")])
+    made = entry(hass)
+    hass.config_entries.async_update_entry(
+        made, data={**made.data, CONF_TRANSPORT: LOCAL}
+    )
+    kept = local.Known(
+        key="AAAA", iv=None, entries=iddf.unpack(described_as(WASHER)), where=SEEN
+    ).as_stored()
+    # As a release that did not note it wrote it down.
+    for one in kept["entries"].values():
+        del one["validated"]
+    name = f"{DOMAIN}.{made.entry_id}.local"
+    hass_storage[name] = {
+        "version": STORE_VERSION,
+        "minor_version": 1,
+        "key": name,
+        "data": {WASHER: kept},
+    }
+
+    async def description(_haid: str) -> bytes:
+        if answering == "no":
+            raise HomeConnectConnectionError("503")
+        if answering == "never":
+            await asyncio.Event().wait()
+        return described_as(WASHER)
+
+    account = "custom_components.homeconnect.api.HomeConnectAccount"
+    with (
+        _standing_in(),
+        patch(f"{account}.keys", AsyncMock()) as keys,
+        patch(f"{account}.description", side_effect=description) as asked,
+        patch.object(local, "RENEWING", 0.01),
+    ):
+        await hass.config_entries.async_setup(made.entry_id)
+        await hass.async_block_till_done()
+        assert made.state is ConfigEntryState.LOADED
+        assert asked.call_count == 1
+        keys.assert_not_called()
+        control = made.runtime_data.local
+        assert control._known[WASHER].where == SEEN
+        assert WASHER in control._links
+        stored = hass_storage[name]["data"][WASHER]
+        assert (stored["key"], stored["host"]) == ("AAAA", SEEN.host)
+        assert len(stored["entries"]) == len(kept["entries"])
+        assert control.wants_every_option(WASHER, start=True)
+        assert control.wants_every_option(WASHER, start=False) is (answering == "yes")
+
+        # Asked again at the next start, unless it is up to date.
+        await hass.config_entries.async_reload(made.entry_id)
+        await hass.async_block_till_done()
+        assert asked.call_count == (1 if answering == "yes" else 2)
+
+
+async def test_descriptions_are_renewed_side_by_side(hass: HomeAssistant) -> None:
+    """One after the other, a service that hangs would cost its wait for each.
+    One that is not to be had keeps nobody else from theirs."""
+    found = iddf.unpack(described_as(WASHER))
+    old = {uid: replace(one, validated=None) for uid, one in found.items()}
+    broken = "BOSCH-HNG6764S6-000000000000"
+    all_asked = asyncio.Barrier(3)
+
+    async def description(haid: str) -> bytes:
+        await all_asked.wait()
+        if haid == OVEN:
+            raise HomeConnectConnectionError("503")
+        return described_as(haid)[: 500 if haid == broken else None]
+
+    store = MagicMock(async_save=AsyncMock())
+    control = local.LocalControl(
+        hass,
+        object(),
+        MagicMock(description=description),
+        store,
+        lambda *_a: None,
+        lambda *_a: None,
+    )
+    kept = local.Known(key="AAAA", iv="BBBB", entries=old, where=SEEN)
+    control._known = dict.fromkeys((WASHER, OVEN, broken), kept)
+    with patch.object(local, "RENEWING", 5):
+        assert await control.learn([WASHER, OVEN, broken]) == {}
+    assert control._known == {
+        WASHER: replace(kept, entries=found),
+        OVEN: kept,
+        broken: kept,
+    }
+    assert not control._known[WASHER].outdated
+    assert store.async_save.await_args.args[0] == control._stored()

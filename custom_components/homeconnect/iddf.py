@@ -143,6 +143,9 @@ class Entry:
     # Written on a programme slot: whether the message that fills it is to
     # name every option the programme runs with, not only those changed.
     full_option_set: bool = False
+    # Written on a programme slot too: whether it checks what it is set to.
+    # None is a description kept by a release that did not note it.
+    validated: bool | None = None
     # The value a programme starts an option at, as the description writes it.
     default: str | None = None
 
@@ -251,6 +254,7 @@ def _entry(
         execution=element.get("execution"),
         static=element.get("initValue"),
         full_option_set=str(element.get("fullOptionSet")).lower() == "true",
+        validated=str(element.get("validate")).lower() != "false",
         default=element.get("default"),
     )
 

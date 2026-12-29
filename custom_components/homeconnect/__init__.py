@@ -285,7 +285,8 @@ async def _learn(api: HomeConnectApi, local: LocalControl) -> dict[str, str]:
     The account is the only place an appliance's key and its own description
     of itself are kept, and both are wanted before anything can be read from
     the appliance directly. Neither changes, so this asks once and the answer
-    survives restarts. What could not be learnt is handed back by appliance.
+    survives restarts, but for a description an older release kept, which is
+    read again. What could not be learnt is handed back by appliance.
     """
     try:
         listed = await api.appliances()

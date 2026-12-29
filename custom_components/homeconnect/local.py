@@ -80,6 +80,9 @@ RESOLVE = 5.0
 # to outlast the burst of announcements that arrive when an appliance wakes.
 REMEMBER_AFTER = 30.0
 
+# How long a start waits for descriptions it can do without for now.
+RENEWING = 30.0
+
 
 def _feature(entry: Entry, kind: str) -> Feature:
     """One numbered thing, described the way the cloud describes the same one.
@@ -487,6 +490,15 @@ class Known:
     # reachable it is.
     where: Where | None = None
 
+    @property
+    def outdated(self) -> bool:
+        """Whether the description was kept by a release that noted less."""
+        return any(
+            entry.validated is None
+            for entry in self.entries.values()
+            if entry.key in PROGRAM_SLOTS
+        )
+
     def as_stored(self) -> dict[str, Any]:
         return {
             "key": self.key,
@@ -508,6 +520,7 @@ class Known:
                     "static": entry.static,
                     "under": entry.under,
                     "full_option_set": entry.full_option_set,
+                    "validated": entry.validated,
                     "default": entry.default,
                 }
                 for uid, entry in self.entries.items()
@@ -551,6 +564,7 @@ class Known:
                         # root thing, both of which read as under no programme.
                         under=one.get("under"),
                         full_option_set=bool(one.get("full_option_set")),
+                        validated=one.get("validated"),
                         default=one.get("default"),
                     )
                     for uid, one in stored["entries"].items()
@@ -567,7 +581,7 @@ class LocalControl:
     What each appliance needs is fetched from the account once and kept: the
     key, which never changes, and the description, which changes only when the
     appliance's own software does. After that nothing here talks to the cloud
-    at all.
+    at all, until a release notes more of the description than was kept.
     """
 
     def __init__(
@@ -625,13 +639,15 @@ class LocalControl:
         """Ask the account for whatever is not known yet, and say what failed.
 
         The key and the description both come one appliance at a time, so an
-        account of six appliances costs twelve calls once and none thereafter.
+        account of six appliances costs twelve calls once and none thereafter,
+        but for one each where an older release kept less of the description.
 
         Nothing here stops the rest. An appliance that cannot be learnt is one
         appliance: it is handed back with the reason, and every other one,
         learnt now or before, is reached as usual. How loudly to say so is
         the caller's to decide, since mixed expects some of them.
         """
+        await self._renew(haids)
         wanted = [haid for haid in haids if haid not in self._known]
         if not wanted:
             return {}
@@ -653,10 +669,7 @@ class LocalControl:
                 continue
             try:
                 readable(secured["key"], secured.get("iv"))
-                archive = await self._account.description(haid)
-                # Unzipping and parsing is a few tens of milliseconds of
-                # work on a small machine, too long to hold the loop for.
-                entries = await self._hass.async_add_executor_job(unpack, archive)
+                entries = await self._description(haid)
             except HomeConnectError as err:
                 _LOGGER.debug(
                     "could not learn %s for local control: %s", hidden_id(haid), err
@@ -669,6 +682,43 @@ class LocalControl:
             _LOGGER.debug("learnt %d things about %s", len(entries), hidden_id(haid))
         await self._store.async_save(self._stored())
         return failed
+
+    async def _description(self, haid: str) -> dict[int, Entry]:
+        """What the account says an appliance is."""
+        archive = await self._account.description(haid)
+        # Unzipping and parsing is a few tens of milliseconds of work on a
+        # small machine, too long to hold the loop for.
+        return await self._hass.async_add_executor_job(unpack, archive)
+
+    async def _renew(self, haids: list[str]) -> None:
+        """Read again the descriptions kept by a release that noted less.
+
+        Only the description. The account cannot say where an appliance is,
+        and one that keeps quiet could not be found again. Without an answer
+        the old one does, and the next start asks again.
+        """
+
+        async def again(haid: str) -> None:
+            try:
+                entries = await self._description(haid)
+            except HomeConnectError as err:
+                _LOGGER.debug("could not renew %s: %s", hidden_id(haid), err)
+                return
+            self._known[haid] = replace(self._known[haid], entries=entries)
+
+        old = [
+            haid
+            for haid in haids
+            if (known := self._known.get(haid)) is not None and known.outdated
+        ]
+        if not old:
+            return
+        try:
+            async with asyncio.timeout(RENEWING):
+                await asyncio.gather(*(again(haid) for haid in old))
+        except TimeoutError:
+            _LOGGER.debug("the account took too long over the descriptions")
+        await self._store.async_save(self._stored())
 
     def _stored(self) -> dict[str, Any]:
         return {haid: known.as_stored() for haid, known in self._known.items()}
@@ -878,6 +928,20 @@ class LocalControl:
         )
         await link.write(uid, _as_sent(entries[uid], value))
 
+    def wants_every_option(self, haid: str, start: bool) -> bool:
+        """Whether a programme goes to this appliance with all it runs with.
+
+        The description of a slot says so. One that says it does not check
+        what it is set to, as a hob's does, is set to a programme alone, the
+        way the app does it.
+        """
+        slots = [
+            entry for entry in self.entries(haid).values() if entry.key in PROGRAM_SLOTS
+        ]
+        return any(entry.full_option_set for entry in slots) and (
+            start or all(entry.validated for entry in slots)
+        )
+
     async def program(
         self,
         haid: str,
@@ -911,12 +975,8 @@ class LocalControl:
         # where a slot's description asks for every option to be named, but
         # only the options this appliance numbers: leaving one out is not an
         # error. An oven saying so acknowledges a start without them and
-        # stays ready.
-        if not any(
-            entry.full_option_set
-            for entry in entries.values()
-            if entry.key in PROGRAM_SLOTS
-        ):
+        # stays ready, and refuses to be set to a programme without them.
+        if not self.wants_every_option(haid, start):
             extra = None
         for name, value in (extra or {}).items():
             uid = numbers.get(name)

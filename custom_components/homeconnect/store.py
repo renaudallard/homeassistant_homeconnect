@@ -45,9 +45,11 @@ from .const import DOMAIN
 # Bump when what is kept between restarts would no longer be understood.
 # Anything written under another version is thrown away rather than migrated,
 # so the next start reads it again instead of trusting it.
-# Bumped whenever the description parser starts keeping something it did not
-# before, so a description written by an older one is thrown away and asked
-# for again rather than used half-read. 2: the two programme slots (0.0.18)
+# Bumped so far whenever the description parser started keeping something it
+# did not before, which throws away the key and the address of an appliance
+# along with its description. Where the old one still does for a while,
+# Known.outdated has the description alone read again instead.
+# 2: the two programme slots (0.0.18)
 # and what each thing is (0.0.19), neither of which an older store holds.
 # 4: each programme's own limits on its options, which an older store read
 # past and so kept only the widest. 5: whether a programme slot wants every

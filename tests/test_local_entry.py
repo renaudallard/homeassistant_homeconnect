@@ -539,6 +539,41 @@ async def test_two_of_one_model_reached_directly_are_described_apart(
     )
 
 
+@pytest.mark.parametrize("full", [True, False])
+async def test_a_programme_is_chosen_with_every_option_where_the_slot_wants_them(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub], full: bool
+) -> None:
+    """An oven refuses the bare programme. One the appliance is not on yet
+    goes with what its description says, as what is reported is still the
+    last one's, and the one it is on goes with what it holds."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    control = coordinator.local
+    assert control is not None
+    entries = control._known[HAID].entries
+    for uid, name, access, default in (
+        (0x0201, "Cooking.Oven.Option.SetpointTemperature", "readWrite", "160"),
+        # Nothing to go by, and nothing to set.
+        (0x0202, "Cooking.Oven.Option.MeatProbeTemperature", "readWrite", None),
+        (0x0203, "BSH.Common.Option.ProgramProgress", "read", "0"),
+    ):
+        entries[uid] = iddf.Entry(uid, "option", name, access=access, default=default)
+    other = "Cooking.Oven.Program.Other"
+    entries[0x0204] = iddf.Entry(0x0204, "program", other)
+    entries[0x0108] = replace(entries[0x0108], full_option_set=full)
+    control.described_changes(HAID, {}, whole=True)
+    # It is set to the other one, at 200.
+    coordinator.apply_locally(HAID, {0x0108: 0x0204, 0x0201: 200})
+
+    await coordinator.select_program(HAID, "Cooking.Hob.Program.PowerLevel")
+    coordinator.apply_locally(HAID, {0x0108: 0x0204})
+    await coordinator.select_program(HAID, other)
+    assert link.programmed == [
+        (0x0109, [{"uid": 0x0201, "value": 160}] if full else [], False),
+        (0x0204, [{"uid": 0x0201, "value": 200}] if full else [], False),
+    ]
+
+
 async def test_setting_something_goes_down_the_appliance_connection(
     hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
 ) -> None:

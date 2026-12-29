@@ -979,6 +979,40 @@ async def test_what_the_programme_runs_with_goes_along_if_known() -> None:
     assert link.programmed == [(0x0301, [{"uid": 0x0303, "value": 1800}], True)]
 
 
+async def test_a_slot_that_checks_nothing_is_set_to_a_programme_alone() -> None:
+    """A hob writes fullOptionSet="true" and validate="false". Starting still
+    takes all of it."""
+    written = (FIXTURES / "DeviceDescription.xml").read_bytes()
+    parsed = iddf.parse(
+        (FIXTURES / "FeatureMapping.xml").read_bytes(),
+        written.replace(b"<selectedProgram ", b'<selectedProgram validate="false" '),
+    )
+    assert ENTRIES[0x0108].validated
+    assert not parsed[0x0108].validated
+    kept = local.Known(key="AAAA", iv=None, entries=parsed).as_stored()
+    back = local.Known.from_stored(kept)
+    assert back is not None
+    assert not back.entries[0x0108].validated
+
+    link = Recording()
+    control = _reaching(link)
+    entries = _with_programmes()
+    entries[0x0108] = back.entries[0x0108]
+    control._known[HAID] = local.Known(key="AAAA", iv=None, entries=entries)
+    for start in (False, True):
+        await control.program(
+            HAID,
+            "LaundryCare.Washer.Program.Wool",
+            {},
+            start=start,
+            extra={"BSH.Common.Option.Duration": 1800},
+        )
+    assert link.programmed == [
+        (0x0301, [], False),
+        (0x0301, [{"uid": 0x0303, "value": 1800}], True),
+    ]
+
+
 async def test_an_option_given_on_its_own_is_not_sent_twice() -> None:
     link = Recording()
     await _reaching(link).program(

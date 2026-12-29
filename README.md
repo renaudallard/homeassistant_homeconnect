@@ -426,9 +426,11 @@ Signing in is needed either way, and once either way. The account is the only
 place two things are kept, and neither is on the network: the key an appliance
 is reached with, and the appliance's own description of itself. Both are
 fetched once and kept between restarts, so nothing about what an appliance is
-doing is asked of the cloud again. The account listing is still read every
-half hour, to notice an appliance being paired, renamed or unpaired; that is
-the whole of what the cloud is asked once an appliance is reached directly.
+doing is asked of the cloud again. Only the description is read once more,
+after an update that makes use of more of it. The account listing is still
+read every half hour, to notice an appliance being paired, renamed or
+unpaired; that is the whole of what the cloud is asked once an appliance is
+reached directly.
 
 |  | Through the cloud | Straight to the appliance |
 | --- | --- | --- |
@@ -514,12 +516,17 @@ programme it already had while everything here shows the one that was asked
 for. So a programme goes on its slot, and what was held back for the start
 goes with it in the same breath rather than one option at a time. Where the
 description marks a slot `fullOptionSet`, as an oven does, every option the
-programme is set to run with goes along too: such an oven acknowledges a start
-without them and stays ready. A hood describes its selected slot as read
-only and refuses a programme put there, so on a hood described that way
-choosing a programme starts it, the way the app does. A programme other than
-the one the hood is on starts with its options at the values the description
-gives it, since what the hood reports still belongs to the last programme.
+programme is set to run with goes along too, on choosing it as well as on
+starting it: such an oven acknowledges a start without them and stays ready,
+and has been reported to refuse the choice with a 526. A slot that also says
+`validate="false"`, as a hob's does, is set to the programme alone. A
+description kept by 2026.12.6 or older does not have that word, so it is read
+from the account once more, and until it has been the programme is chosen
+alone. A hood describes its selected slot as read only and refuses a programme
+put there, so on a hood described that way choosing a programme starts it, the
+way the app does. A programme other than the one the hood is on starts with
+its options at the values the description gives it, since what the hood
+reports still belongs to the last programme.
 A hood also acknowledges an option written on its own and keeps running as it
 was, so changing one while a programme runs starts that programme again with
 the new value, as the app does. Setting the venting level to a stage turns the
@@ -658,9 +665,10 @@ Set to reach the appliances through the cloud, that host is the whole of it:
 | `GET /api/homeappliances/events` | the stream, carrying the whole account |
 
 Set to reach the appliances directly, it asks the account's own service two
-things about each appliance once, and after that the only thing it reads from
-the cloud is the appliance listing above, every half hour, to catch a pairing
-or a rename:
+things about each appliance once, the second of them again after an update
+that makes use of more of it. Otherwise the only thing it reads from the cloud
+is the appliance listing above, every half hour, to catch a pairing or a
+rename:
 
 | | |
 | --- | --- |
