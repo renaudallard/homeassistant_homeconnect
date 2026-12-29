@@ -463,12 +463,16 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
             or "nothing",
         )
         appliances: dict[str, Appliance] = {}
+        directly: list[Appliance] = []
         for described in listed:
             haid = str(described.get("haId") or "")
             if not haid:
                 continue
+            locally = self.reached_locally(haid)
             try:
                 appliances[haid] = await self._read(haid, described)
+                if locally:
+                    directly.append(appliances[haid])
             except HomeConnectAuthError as err:
                 # The account itself, rather than this one appliance.
                 raise ConfigEntryAuthFailed(str(err)) from err
@@ -486,6 +490,10 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
             )
         self._report(appliances)
         await self._save_models()
+        # One reached directly went on talking while the cloud was waited for,
+        # and what it said went to the one held until now.
+        for appliance in directly:
+            self._read_locally(appliance, (self.data or {}).get(appliance.id))
         return appliances
 
     @callback

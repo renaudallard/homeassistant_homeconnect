@@ -59,7 +59,10 @@ from custom_components.homeconnect.const import (
     LOCAL,
     MIXED,
 )
-from custom_components.homeconnect.errors import HomeConnectConnectionError
+from custom_components.homeconnect.errors import (
+    HomeConnectConnectionError,
+    HomeConnectRefused,
+)
 from custom_components.homeconnect.events import Event
 from custom_components.homeconnect.http import issue_id
 from custom_components.homeconnect.store import STORE_VERSION
@@ -200,6 +203,64 @@ async def test_the_cloud_stream_only_speaks_for_the_cloud_appliances(
         coordinator.apply(Event("STATUS", haid, {"items": [opened]}))
     assert DOOR not in coordinator.data[WASHER].status
     assert coordinator.data[OVEN].status[DOOR].value == opened["value"]
+
+
+async def test_what_one_says_while_the_rest_is_read_is_kept(
+    hass: HomeAssistant, mixed: MockConfigEntry
+) -> None:
+    """A poll takes as long as the cloud does over its appliances, and one
+    reached directly goes on meanwhile."""
+    coordinator = mixed.runtime_data.coordinator
+    control = coordinator.local
+    link = control._links[WASHER]
+    link.talking = True
+    coordinator.set_talking(WASHER, True)
+    # 0x0108 is the selected programme slot, 0x0109 the one programme there is.
+    coordinator.apply_locally(WASHER, {0x0108: 0x0109})
+
+    async def emptying_the_slot() -> None:
+        coordinator.apply_locally(WASHER, {0x0108: 0})
+
+    with patch.object(coordinator, "_save_models", emptying_the_slot):
+        await coordinator.async_refresh()
+    assert coordinator.data[WASHER].selected is None
+    assert coordinator.data[WASHER].connected
+
+    async def going() -> None:
+        link.talking = False
+        coordinator.set_talking(WASHER, False)
+
+    with patch.object(coordinator, "_save_models", going):
+        await coordinator.async_refresh()
+    assert not coordinator.data[WASHER].connected
+
+
+async def test_a_refusal_while_the_rest_is_read_is_not_lost(
+    hass: HomeAssistant, mixed: MockConfigEntry
+) -> None:
+    """The poll carries over what is on show, which is the choice until the
+    appliance has turned it down."""
+    coordinator = mixed.runtime_data.coordinator
+    decided = asyncio.Event()
+
+    async def deciding(*_asked: Any, **_more: Any) -> None:
+        await decided.wait()
+        raise HomeConnectRefused("code 526")
+
+    async def refusing() -> None:
+        decided.set()
+        with pytest.raises(HomeConnectRefused):
+            await choosing
+
+    with patch.object(coordinator.local, "program", deciding):
+        choosing = hass.async_create_task(
+            coordinator.select_program(WASHER, "Cooking.Hob.Program.PowerLevel")
+        )
+        await asyncio.sleep(0)
+        assert coordinator.data[WASHER].selected is not None
+        with patch.object(coordinator, "_save_models", refusing):
+            await coordinator.async_refresh()
+    assert coordinator.data[WASHER].selected is None
 
 
 async def test_two_of_one_model_reached_both_ways_keep_their_own_description(
