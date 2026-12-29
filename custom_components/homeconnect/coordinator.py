@@ -1057,11 +1057,23 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         """
         appliance = self.data[haid]
         if (local := self._local_for(haid)) is not None:
+            starting = appliance.type == HOOD and not local.holds_programmes(haid)
             # Read before the programme is shown, since after that what the
-            # appliance reports would pass for this programme's own.
+            # appliance reports would pass for this programme's own. What goes
+            # along is shown too, for the same reason: it says a moment later
+            # what it now holds, and a start pressed sooner goes by this.
             carried = carried_options(appliance, program)
-            with self._showing(haid, vars, {"selected": program}):
-                if appliance.type == HOOD and not local.holds_programmes(haid):
+            described = appliance.model.options.get(program, {})
+            along = {
+                key: _asked_for(described[key], value)
+                for key, value in carried.items()
+                if local.wants_every_option(haid, starting)
+            }
+            with (
+                self._showing(haid, vars, {"selected": program}),
+                self._showing(haid, lambda one: one.options, along),
+            ):
+                if starting:
                     await self._start_locally(local, appliance, program, carried)
                 else:
                     await local.program(haid, program, {}, start=False, extra=carried)

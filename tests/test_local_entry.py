@@ -555,15 +555,8 @@ async def test_two_of_one_model_reached_directly_are_described_apart(
     )
 
 
-@pytest.mark.parametrize("full", [True, False])
-async def test_a_programme_is_chosen_with_every_option_where_the_slot_wants_them(
-    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub], full: bool
-) -> None:
-    """An oven refuses the bare programme. One the appliance is not on yet
-    goes with what its description says, as what is reported is still the
-    last one's, and the one it is on goes with what it holds."""
-    made, link = talking
-    coordinator = made.runtime_data.coordinator
+def _set_to_another(coordinator: HomeConnectCoordinator, full: bool) -> str:
+    """An oven of two programmes, set to the other one at 200 degrees."""
     control = coordinator.local
     assert control is not None
     entries = control._known[HAID].entries
@@ -578,16 +571,74 @@ async def test_a_programme_is_chosen_with_every_option_where_the_slot_wants_them
     entries[0x0204] = iddf.Entry(0x0204, "program", other)
     entries[0x0108] = replace(entries[0x0108], full_option_set=full)
     control.described_changes(HAID, {}, whole=True)
-    # It is set to the other one, at 200.
     coordinator.apply_locally(HAID, {0x0108: 0x0204, 0x0201: 200})
+    return other
 
+
+@pytest.mark.parametrize("full", [True, False])
+async def test_a_programme_is_chosen_with_every_option_where_the_slot_wants_them(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub], full: bool
+) -> None:
+    """An oven refuses the bare programme. One the appliance is not on yet
+    goes with what its description says, as what is reported is still the
+    last one's, and the one it is on goes with what it holds."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    other = _set_to_another(coordinator, full)
     await coordinator.select_program(HAID, "Cooking.Hob.Program.PowerLevel")
-    coordinator.apply_locally(HAID, {0x0108: 0x0204})
+    coordinator.apply_locally(HAID, {0x0108: 0x0204, 0x0201: 200})
     await coordinator.select_program(HAID, other)
     assert link.programmed == [
         (0x0109, [{"uid": 0x0201, "value": 160}] if full else [], False),
         (0x0204, [{"uid": 0x0201, "value": 200}] if full else [], False),
     ]
+
+
+@pytest.mark.parametrize("hood", [True, False])
+async def test_a_programme_just_chosen_goes_by_what_it_was_chosen_with(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub], hood: bool
+) -> None:
+    """The appliance says what it now holds only after it has answered, and
+    until then what it said last is of the programme before."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    _set_to_another(coordinator, True)
+    if hood:
+        entries = coordinator.local.entries(HAID)
+        entries[0x0108] = replace(entries[0x0108], access="read")
+        coordinator.data[HAID].type = "Hood"
+    program = "Cooking.Hob.Program.PowerLevel"
+    option = "Cooking.Oven.Option.SetpointTemperature"
+
+    link.deciding = AsyncMock(side_effect=HomeConnectRefused("code 526"))
+    with pytest.raises(HomeConnectRefused):
+        await coordinator.select_program(HAID, program)
+    assert coordinator.data[HAID].options[option].value == 200
+
+    link.deciding = None
+    await coordinator.select_program(HAID, program)
+    assert coordinator.data[HAID].options[option].value == 160
+    await coordinator.select_program(HAID, program)
+    await coordinator.start_program(HAID)
+    defaults = [{"uid": 0x0201, "value": 160}]
+    assert link.programmed == [
+        (0x0109, defaults, hood),
+        (0x0109, defaults, hood),
+        (0x0109, defaults, hood),
+        (0x0109, defaults, True),
+    ]
+
+
+async def test_options_that_were_not_sent_are_not_shown_as_set(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """An appliance set to a programme alone settles its options itself."""
+    made, _ = talking
+    coordinator = made.runtime_data.coordinator
+    _set_to_another(coordinator, False)
+    await coordinator.select_program(HAID, "Cooking.Hob.Program.PowerLevel")
+    option = "Cooking.Oven.Option.SetpointTemperature"
+    assert coordinator.data[HAID].options[option].value == 200
 
 
 async def test_setting_something_goes_down_the_appliance_connection(
