@@ -31,9 +31,9 @@ model of appliance can do is fixed: which settings it has, what each will take,
 what a programme can be adjusted by. What it is doing changes by the minute.
 The first is read once and kept between restarts, because reading it costs a
 call for every setting an appliance has and the answer would be the same every
-time. Pause and resume are the exception: an idle oven is reported to list
-neither, so they are asked for until it has. The second is pushed as it
-happens and only polled as a backstop.
+time. Commands are the exception, while none are known, or not pause and
+resume, which an idle oven is reported to leave out. The second is pushed as
+it happens and only polled as a backstop.
 
 The cloud counts every call against a quota, so the aim throughout is to ask
 as little as possible: the stream carries the changes, and a fresh look is
@@ -87,7 +87,6 @@ from .complaints import say_who_never_answered
 from .const import CONF_TRANSPORT, DOMAIN, LOCAL, MIXED
 from .errors import (
     HomeConnectAuthError,
-    HomeConnectConnectionError,
     HomeConnectError,
     HomeConnectRefused,
     HomeConnectTooManyRequests,
@@ -494,30 +493,32 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         await self._read_commands(appliance)
 
     async def _read_commands(self, appliance: Appliance) -> None:
-        """Ask again for a command that belongs to where the cycle now is.
+        """Ask again for commands that belong to where the cycle now is.
 
         An oven described while it was idle is reported to be missing pause
         and resume, and nothing documents when they are listed. Each time it
-        runs or pauses it is asked once more, until they are known. What was
-        learnt before is kept.
+        runs or pauses it is asked once more, until they are known, and in any
+        state while it has listed none. What was learnt before is kept.
         """
         state = appliance.status.get(OPERATION_STATE)
         point = leaf(str(state.value)) if state is not None else ""
         model = appliance.model
-        if not any(
+        if self._asked_at.get(appliance.id) != point:
+            self._asked_at.pop(appliance.id, None)
+        if model.commands and not any(
             point in points and key not in model.commands
             for key, points in COMMAND_WHEN.items()
         ):
-            self._asked_at.pop(appliance.id, None)
             return
         # Without remote control it takes no command, so the answer would not
         # be the one to go by.
-        if not appliance.remote_control or self._asked_at.get(appliance.id) == point:
+        if not appliance.remote_control or appliance.id in self._asked_at:
             return
         try:
             found = keys(await self.api.commands(appliance.id))
-        except HomeConnectConnectionError as err:
-            # The rest has been read by now and is worth keeping without it.
+        except HomeConnectError as err:
+            # The rest has been read by now and is worth keeping without it. A
+            # sign-in that is over is found by the next poll.
             _LOGGER.debug("could not ask %s for commands: %s", appliance.name, err)
             return
         model.commands = tuple(dict.fromkeys((*model.commands, *found)))

@@ -91,9 +91,11 @@ minutes: 48 requests a day, whatever the number of appliances.
   one holds its own connection and says what changed as it changes.
 - **Careful with the quota** — the API counts every call. What a model can do
   is read once and kept between restarts, bar one more call for its commands
-  each time it runs or pauses until it has listed pause and resume, and one at
-  each look for the options of the programme it is on, for as long as the cloud
-  says that programme is not on offer. The stream carries the changes, and a
+  each time it runs or pauses until it has listed pause and resume, or at each
+  start and each time its operation state changes while it has listed none at
+  all, with remote control on, and one at each look for the options of the
+  programme it is on, for as long as the cloud says that programme is not on
+  offer. One that fails is made again at the next look. The stream carries the changes, and a
   fresh look is only arranged when something happened that the stream cannot
   describe. Reached directly, an appliance costs nothing after the first look
   but the account listing, read every half hour to catch one being paired or
@@ -669,7 +671,7 @@ Set to reach the appliances through the cloud, that host is the whole of it:
 | `GET /api/homeappliances` | what is on the account |
 | `GET /api/homeappliances/{id}/status` | what it reports about itself |
 | `GET /api/homeappliances/{id}/settings` | what it has, then one call each for what they take |
-| `GET /api/homeappliances/{id}/commands` | what it can be told to do, asked again as it runs or pauses until it has named pause and resume |
+| `GET /api/homeappliances/{id}/commands` | what it can be told to do, asked again as it runs or pauses until it has named pause and resume, and at each start and change of operation state while it has named none |
 | `GET /api/homeappliances/{id}/events` | what it is complaining about now |
 | `GET /api/homeappliances/{id}/programs/available` | what it will run, and one call for what each takes |
 | `GET/PUT /api/homeappliances/{id}/programs/{active,selected}` | what it is doing, and what it is set to |

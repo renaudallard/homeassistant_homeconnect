@@ -345,6 +345,7 @@ async def test_a_programme_change_asks_only_what_moved_with_it(
 
 PAUSE = "BSH.Common.Command.PauseProgram"
 RESUME = "BSH.Common.Command.ResumeProgram"
+DOOR = "BSH.Common.Command.OpenDoor"
 
 
 class Offering:
@@ -417,7 +418,7 @@ async def test_a_command_not_offered_while_idle_turns_up_when_it_is(
     nothing was running has no pause in it, and one read while running has no
     resume. Neither would ever turn up if it was only read the once."""
     washer = Offering(hass, aioclient_mock)
-    await washer.start("BSH.Common.Command.OpenDoor")
+    await washer.start(DOOR)
     assert hass.states.get("button.washer_pause_programme") is None
 
     assert await washer.now("Run", PAUSE) == 1
@@ -430,7 +431,7 @@ async def test_a_command_not_offered_while_idle_turns_up_when_it_is(
     assert await washer.now("Run", PAUSE) == 0
     assert await washer.now("Pause", RESUME) == 0
     assert washer.coordinator.data[HAID].model.commands == (
-        "BSH.Common.Command.OpenDoor",
+        DOOR,
         PAUSE,
         RESUME,
     )
@@ -447,7 +448,7 @@ async def test_an_appliance_with_no_pause_is_asked_once_each_time_it_runs(
     """Every look counts against the day's quota, and there is one for each
     event that moves the cycle on and one for each poll."""
     washer = Offering(hass, aioclient_mock)
-    await washer.start()
+    await washer.start(DOOR)
     assert await washer.now("Ready") == 0
     assert await washer.now("Run") == 1
     assert await washer.now("Run") == 0
@@ -456,6 +457,61 @@ async def test_an_appliance_with_no_pause_is_asked_once_each_time_it_runs(
     assert washer.asked() == 0
     assert await washer.now("Finished") == 0
     assert await washer.now("Run") == 1
+
+
+async def test_no_commands_at_all_is_not_kept_as_the_answer(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """It says what it takes at the moment, and a cloud in trouble can say
+    nothing. It is asked once in each state it moves to, for the quota."""
+    washer = Offering(hass, aioclient_mock)
+    await washer.start()
+    assert washer.coordinator.data[HAID].model.commands == ()
+    assert await washer.now("Ready") == 0
+    assert await washer.now("Finished") == 1
+    assert await washer.now("Finished") == 0
+    await washer.coordinator.async_refresh()
+    assert washer.asked() == 0
+    # Without remote control it takes none, so that is no time to ask.
+    assert await washer.now("Inactive", DOOR, remote=False) == 0
+    assert hass.states.get("button.washer_open_door") is None
+    assert await washer.now("Inactive", DOOR) == 1
+    assert state_of(hass, "button.washer_open_door") != "unavailable"
+    assert await washer.now("Ready", DOOR) == 0
+
+
+async def test_no_commands_are_asked_for_at_every_run(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Also where nothing could be asked in between."""
+    washer = Offering(hass, aioclient_mock)
+    await washer.start()
+    assert await washer.now("Run") == 1
+    assert await washer.now("Finished", remote=False) == 0
+    assert await washer.now("Run", PAUSE) == 1
+    assert state_of(hass, "button.washer_pause_programme") != "unavailable"
+
+
+async def test_no_commands_kept_by_an_older_version_are_asked_for(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """One look is enough, whatever state it is in as this starts."""
+    washer = Offering(hass, aioclient_mock)
+    await washer.start()
+    coordinator = washer.coordinator
+    await coordinator._save_models()
+    stored = await coordinator._store.async_load()
+    assert stored is not None
+    assert stored["WAV28MH0GB/01"]["commands"] == []
+    assert stored["WAV28MH0GB/01"]["described"]
+
+    washer._serve("Ready", DOOR)
+    with patch("custom_components.homeconnect.HomeConnectStream.start"):
+        assert coordinator.config_entry is not None
+        await hass.config_entries.async_reload(coordinator.config_entry.entry_id)
+        await hass.async_block_till_done()
+    assert washer.asked() == 1
+    assert state_of(hass, "button.washer_open_door") != "unavailable"
 
 
 async def test_commands_wait_for_remote_control(
@@ -475,6 +531,7 @@ async def test_commands_wait_for_remote_control(
     [
         ({"status": 404}, True),
         ({"status": 409, "json": {"error": {"key": "SDK.Error"}}}, True),
+        ({"status": 403}, False),
         ({"status": 429}, False),
         ({"status": 500}, False),
         ({"text": "<html>"}, False),
@@ -494,16 +551,14 @@ async def test_not_being_told_the_commands_costs_nothing_else(
     is asked again at the next look, and one refused as it next pauses or
     runs."""
     washer = Offering(hass, aioclient_mock)
-    await washer.start("BSH.Common.Command.OpenDoor")
+    await washer.start(DOOR)
     washer.failing = failing
     washer._serve("Run", PAUSE)
     await washer.coordinator.async_refresh()
     await hass.async_block_till_done()
     assert washer.asked() == 1
     assert state_of(hass, "sensor.washer_operation_state") == "Run"
-    assert washer.coordinator.data[HAID].model.commands == (
-        "BSH.Common.Command.OpenDoor",
-    )
+    assert washer.coordinator.data[HAID].model.commands == (DOOR,)
 
     washer.failing = None
     assert await washer.now("Run", PAUSE) == (0 if refused else 1)
