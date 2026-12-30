@@ -227,7 +227,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HomeConnectConfigEntry) 
         coordinator.local = local
 
     # What is set to run on unloading runs where setting up fails as well, so
-    # nothing opened below can outlive the entry that opened it.
+    # this is set before anything below can ask for a read.
     entry.async_on_unload(coordinator.stop_settling)
     # The first refresh reads what every appliance is and what it is doing,
     # and proves the stored tokens still work while it is at it.

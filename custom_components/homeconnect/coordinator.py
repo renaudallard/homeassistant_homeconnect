@@ -943,12 +943,13 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         A start is reported to take nothing over from the selected slot and to
         run what it does not name at the defaults, and to be refused whole
         for naming an option not taken at the moment. So both are asked for
-        now, and where either is not to be had there is no start.
+        now, and where either is not to be had there is no start. A favourite,
+        which the cloud describes nothing of, is started without naming any.
         """
         selected = await self.api.program(haid, SELECTED)
         if selected is None or selected.get("key") != program:
             self._look_again(haid)
-            raise HomeConnectError("the appliance is not set to that programme now")
+            raise HomeConnectError("the cloud does not say that programme is set now")
         try:
             described = await self.api.program_options(haid, program)
         except HomeConnectRefused as refused:

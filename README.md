@@ -716,8 +716,9 @@ itself. A start is reported to take nothing over from the selected programme:
 what it does not name runs at the defaults, and naming an option the programme
 does not take at the moment gets the whole start refused. So what the
 programme is set to and what it takes are both asked for first, and the start
-names what is in both. Where either can't be had, or the appliance has been set
-to another programme meanwhile, nothing is started and the action fails. A
+names what is in both. Where either can't be had, or the appliance turns out to
+be set to another programme, nothing is started and the action fails. A
+favourite the cloud describes nothing of is started without naming any. A
 delay set at the appliance itself is not passed on, only one set here.
 
 ## Branding
