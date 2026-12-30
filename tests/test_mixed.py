@@ -64,6 +64,7 @@ from custom_components.homeconnect.const import (
     LOCAL,
     MIXED,
 )
+from custom_components.homeconnect.coordinator import HomeConnectCoordinator
 from custom_components.homeconnect.errors import (
     HomeConnectConnectionError,
     HomeConnectRefused,
@@ -498,6 +499,78 @@ async def test_removing_the_account_takes_what_was_learnt_away(
         )
         await hass.async_block_till_done()
     assert kept() == others
+
+
+@pytest.mark.parametrize("gone", [False, True])
+async def test_a_read_still_under_way_leaves_what_is_kept_alone(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    hass_storage: dict[str, Any],
+    gone: bool,
+) -> None:
+    """One asked for as the stream drops is not the entry's own, so unloading
+    does not end it. Its older findings are not to replace what the next setup
+    stored, nor to come back after the account has gone."""
+    made = await _set_up(hass, aioclient_mock, hass_storage, CLOUD, placed=False)
+    old = made.runtime_data.coordinator
+    listed = await old.api.appliances()
+    # Never answered and never described, which is what has a repair.
+    silent = {"haId": "BOSCH-HNG6764S6-000000000000", "connected": False}
+    answered = asyncio.Event()
+
+    async def late() -> list[dict[str, Any]]:
+        await answered.wait()
+        return [*listed, silent]
+
+    def kept() -> dict[str, Any]:
+        return {name: hass_storage[name] for name in hass_storage if DOMAIN in name}
+
+    name = f"{DOMAIN}.{made.entry_id}.models"
+    with _standing_in(), patch.object(old.api, "appliances", late):
+        old.set_streaming(True)
+        old.set_streaming(False)
+        if gone:
+            await hass.config_entries.async_remove(made.entry_id)
+        else:
+            await hass.config_entries.async_reload(made.entry_id)
+            hass_storage[name]["data"]["learnt since"] = {}
+        before = kept()
+        answered.set()
+        await hass.async_block_till_done()
+    assert kept() == before
+    assert (name in before) is not gone
+    issues = ir.async_get(hass).issues
+    assert not [issue for domain, issue in issues if domain == DOMAIN]
+
+
+async def test_a_setup_that_fails_late_is_unloaded_as_well(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    hass_storage: dict[str, Any],
+) -> None:
+    """The stream is up by then, and may have dropped and asked for a read."""
+    with (
+        patch.object(local.LocalControl, "start", AsyncMock(side_effect=OSError)),
+        patch.object(HomeConnectCoordinator, "stop_settling") as stopped,
+    ):
+        made = await _set_up(hass, aioclient_mock, hass_storage, MIXED)
+    assert made.state is ConfigEntryState.SETUP_ERROR
+    stopped.assert_called_once_with()
+
+
+async def test_nothing_is_looked_at_again_once_unloaded(
+    hass: HomeAssistant, mixed: MockConfigEntry
+) -> None:
+    """A change still on its way as the entry goes would arrange for it."""
+    coordinator = mixed.runtime_data.coordinator
+    taken = asyncio.Event()
+    with patch.object(coordinator.api, "send_command", lambda *_a: taken.wait()):
+        sending = hass.async_create_task(coordinator.send_command(OVEN, "a"))
+        await asyncio.sleep(0)
+        await hass.config_entries.async_unload(mixed.entry_id)
+        taken.set()
+        await sending
+    assert coordinator._settling == {}
 
 
 @pytest.mark.parametrize(("transport", "level"), [(LOCAL, "WARNING"), (MIXED, "INFO")])

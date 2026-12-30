@@ -178,6 +178,9 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         self._models: dict[str, Model] = {}
         self._streaming = False
         self._settling: dict[str, CALLBACK_TYPE] = {}
+        # Set as the entry is unloaded. A read asked for from outside it, as a
+        # dropped stream does, runs on, and is not to touch what is kept.
+        self._unloaded = False
         # The point in a cycle each appliance was last asked for its commands
         # at, while it is still there.
         self._asked_at: dict[str, str] = {}
@@ -222,6 +225,8 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         _LOGGER.debug("read back %d model descriptions", len(self._models))
 
     async def _save_models(self) -> None:
+        if self._unloaded:
+            return
         await self._store.async_save(
             {name: model.as_stored() for name, model in self._models.items()}
         )
@@ -319,6 +324,8 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         to the cloud here, and one local control could not learn has a
         repair of its own saying why.
         """
+        if self._unloaded:
+            return
         silent = {
             haid
             for haid, appliance in appliances.items()
@@ -671,6 +678,8 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         programmes it did not have a moment ago. Several such events arrive
         together, so the look is put off until they stop.
         """
+        if self._unloaded:
+            return
         if thoroughly:
             self._thoroughly.add(haid)
         cancel = self._settling.pop(haid, None)
@@ -705,7 +714,8 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
 
     @callback
     def stop_settling(self) -> None:
-        """Give up on every look that has not happened yet."""
+        """Give up on every look that has not happened yet, and on any more."""
+        self._unloaded = True
         for cancel in self._settling.values():
             cancel()
         self._settling.clear()
