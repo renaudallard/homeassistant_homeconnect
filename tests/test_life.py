@@ -372,6 +372,87 @@ async def test_a_listing_that_leads_nowhere_takes_nothing_away(
     assert coordinator.data[HAID].pending == held
 
 
+@pytest.mark.parametrize("answer", [{"homeappliances": []}, {}])
+async def test_an_account_said_to_be_empty_is_asked_again(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, answer: dict[str, Any]
+) -> None:
+    """Once may be a slip of the cloud's, and every device would go over it."""
+    made = await set_up(hass, aioclient_mock, "washer")
+    coordinator = made.runtime_data.coordinator
+    held = {"BSH.Common.Option.StartInRelative": 3600}
+    coordinator.data[HAID].pending.update(held)
+
+    async def look(status: int = 200, json: Any = None) -> bool:
+        """Look once, and say whether the washer is still there."""
+        aioclient_mock.clear_requests()
+        if json is None:
+            serve(aioclient_mock, [fixture("washer")])
+        else:
+            aioclient_mock.get(f"{API}/homeappliances", status=status, json=json)
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        there = device_for(hass, made, HAID) is not None
+        assert (HAID in coordinator.data) is there
+        return there
+
+    empty = {"data": answer}
+    assert await look(json=empty)
+    assert state_of(hass, "switch.washer_child_lock") == "off"
+    assert coordinator.data[HAID].pending == held
+    # Listed again, or not answered, it is once more the first time.
+    assert await look()
+    assert await look(json=empty)
+    assert await look(status=503, json={})
+    assert await look(json=empty)
+    assert not await look(json=empty)
+    assert not hass.data[HELD][made.entry_id]
+    assert not await look(json=empty)
+    # And paired again, it is back.
+    assert await look()
+    assert state_of(hass, "switch.washer_child_lock") == "off"
+
+
+@pytest.mark.parametrize("gone", [True, False])
+async def test_an_account_said_to_be_empty_at_the_start_keeps_its_devices(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, gone: bool
+) -> None:
+    """There is nothing held yet to go by, only what is in the registry."""
+    made = await set_up(hass, aioclient_mock, "washer")
+    entities = er.async_get(hass)
+
+    def of_the_entry() -> set[str]:
+        found = er.async_entries_for_config_entry(entities, made.entry_id)
+        return {one.entity_id for one in found}
+
+    before = of_the_entry()
+    device = device_for(hass, made, HAID)
+    assert device is not None
+    # Left by a release that made the clock a number.
+    entities.async_get_or_create(
+        "number",
+        DOMAIN,
+        f"{HAID}-BSH.Common.Option.StartInRelative",
+        config_entry=made,
+        device_id=device.id,
+    )
+    await hass.config_entries.async_unload(made.entry_id)
+    aioclient_mock.clear_requests()
+    serve(aioclient_mock, [])
+    with patch("custom_components.homeconnect.HomeConnectStream.start"):
+        await hass.config_entries.async_setup(made.entry_id)
+        await hass.async_block_till_done()
+    assert made.state is ConfigEntryState.LOADED
+    assert device_for(hass, made, HAID) is not None
+    assert before < of_the_entry()
+
+    aioclient_mock.clear_requests()
+    serve(aioclient_mock, [] if gone else [fixture("washer")])
+    await made.runtime_data.coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert (device_for(hass, made, HAID) is None) is gone
+    assert of_the_entry() == (set() if gone else before)
+
+
 async def test_the_complaint_about_one_unpaired_does_not_come_back(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:

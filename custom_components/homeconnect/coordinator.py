@@ -175,8 +175,10 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         # By model, since two appliances of the same model can do the same
         # things and reading it twice is two sets of calls for one answer.
         self._models: dict[str, Model] = {}
-        # All the account lists, one that could not be read included.
-        self.on_the_account: set[str] = set()
+        # All the account lists, one that could not be read included. None
+        # while it has yet to be said.
+        self.on_the_account: set[str] | None = None
+        self._listed_nothing = False
         self._held = hass.data.setdefault(HELD, {}).setdefault(entry.entry_id, {})
         self._streaming = False
         self._settling: dict[str, CALLBACK_TYPE] = {}
@@ -234,6 +236,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
 
     async def _async_update_data(self) -> dict[str, Appliance]:
         """Read the whole account, which is what a poll is for."""
+        again, self._listed_nothing = self._listed_nothing, False
         try:
             listed = await self.api.appliances()
         except HomeConnectAuthError as err:
@@ -275,6 +278,11 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
             )
             or "nothing",
         )
+        if not listed and not again:
+            # An account can be empty, and a cloud in trouble can say it is.
+            # Every device would go over it, so it is to be said twice running.
+            self._listed_nothing = True
+            return self.data or {}
         appliances: dict[str, Appliance] = {}
         directly: list[Appliance] = []
         for described in listed:

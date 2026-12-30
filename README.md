@@ -166,7 +166,9 @@ signing in as somebody else is refused rather than quietly pointing the entry
 at another household's appliances.
 
 An appliance unpaired in the app stops being listed, and its device is taken
-away on the next look.
+away on the next look. Where that leaves none at all, it takes two looks in a
+row, which can be half an hour apart: a cloud in trouble can answer with an
+empty list too.
 
 ## What you get
 

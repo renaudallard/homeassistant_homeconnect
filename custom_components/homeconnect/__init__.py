@@ -278,22 +278,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: HomeConnectConfigEntry) 
     )
     _follow_the_account(hass, entry, coordinator)
     _forget_what_moved(hass, entry, coordinator)
-    # What could not be read just now, and so has not said yet what its
-    # entities are to be.
-    unread = coordinator.on_the_account - coordinator.data.keys()
+    # One that could not be read just now has not said yet what its entities
+    # are to be.
+    looked_at = set(coordinator.data)
 
     @callback
     def follow() -> None:
         """Again after every look at the account, since the poll is what
         catches an appliance being renamed or unpaired while this is running."""
         _follow_the_account(hass, entry, coordinator)
-        read = {
-            haid
-            for haid in unread & coordinator.data.keys()
-            if coordinator.data[haid].model.described
+        described = {
+            haid for haid, one in coordinator.data.items() if one.model.described
         }
-        if read:
-            unread.difference_update(read)
+        if not described <= looked_at:
+            looked_at.update(described)
             _forget_what_moved(hass, entry, coordinator)
 
     entry.async_on_unload(coordinator.async_add_listener(follow))
@@ -334,10 +332,13 @@ def _follow_the_account(
 
     An appliance that has been unpaired keeps its device, its entities and its
     history until something says otherwise, and nothing else ever will. One
-    listed that could not be read just now has not been. One renamed in the
-    app is renamed here too; a name the user gave the device themselves is
-    kept apart by Home Assistant and left alone.
+    listed that could not be read just now has not been, and nor has any
+    while the account has yet to say what it holds. One renamed in the app is
+    renamed here too; a name the user gave the device themselves is kept apart
+    by Home Assistant and left alone.
     """
+    if coordinator.on_the_account is None:
+        return
     registry = dr.async_get(hass)
     for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
         for domain, identifier in device.identifiers:
