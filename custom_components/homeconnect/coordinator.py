@@ -189,9 +189,6 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         # than only what it will run.
         self._thoroughly: set[str] = set()
         self._looking: set[str] = set()
-        # Appliances we have said something about, so that what is said can
-        # be taken back when it stops being true.
-        self._complained_about: set[str] = set()
 
     def reached_locally(self, haid: str) -> bool:
         """Whether this appliance is read and set over the local network.
@@ -312,9 +309,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
     def _report(self, appliances: dict[str, Appliance]) -> None:
         """Say which appliances never answer, while there is an entry to say it."""
         if not self._unloaded:
-            self._complained_about = say_who_never_answered(
-                self.hass, appliances, self.reached_locally, self._complained_about
-            )
+            say_who_never_answered(self.hass, appliances, self.reached_locally)
 
     async def _read(self, haid: str, described: dict[str, Any]) -> Appliance:
         """Everything about one appliance, as much of it as it will say.

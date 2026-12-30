@@ -46,7 +46,6 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import instance_id
-from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.loader import async_get_integration
 
@@ -54,12 +53,7 @@ from . import cards, hob
 from .api import HomeConnectAccount, HomeConnectApi
 from .auth import Tokens
 from .capability import DELAYED, GATHERED, platform_for
-from .complaints import (
-    NEVER_ANSWERED,
-    UNREACHABLE,
-    drop_old_names,
-    say_what_failed,
-)
+from .complaints import say_what_failed, take_back
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_EXPIRES_AT,
@@ -75,7 +69,7 @@ from .coordinator import HomeConnectCoordinator
 from .entity import every_option
 from .errors import HomeConnectAuthError, HomeConnectError
 from .events import HomeConnectStream
-from .http import hidden_id, issue_id
+from .http import hidden_id
 from .local import LocalControl
 from .store import local_store, model_store
 
@@ -328,6 +322,7 @@ def _follow_the_account(
             appliance = coordinator.data.get(identifier)
             if appliance is None:
                 _LOGGER.debug("%s is no longer on the account", device.name)
+                take_back(hass, identifier)
                 registry.async_update_device(
                     device.id, remove_config_entry_id=entry.entry_id
                 )
@@ -402,9 +397,7 @@ async def async_remove_entry(
     for device in devices:
         for kind, haid in device.identifiers:
             if kind == DOMAIN:
-                drop_old_names(hass, haid)
-                for repair in (NEVER_ANSWERED, UNREACHABLE):
-                    ir.async_delete_issue(hass, DOMAIN, issue_id(repair, haid))
+                take_back(hass, haid)
     # Side by side, so that one that can't be deleted does not keep the other.
     await asyncio.gather(
         local_store(hass, entry).async_remove(),

@@ -94,8 +94,7 @@ def say_who_never_answered(
     hass: HomeAssistant,
     appliances: dict[str, Appliance],
     reached_locally: Callable[[str], bool],
-    before: set[str],
-) -> set[str]:
+) -> None:
     """Say plainly when an appliance is on the account and never answers.
 
     Such an appliance gets one entity saying it is disconnected and no
@@ -107,27 +106,32 @@ def say_who_never_answered(
     Only one reached through the cloud: one reached directly never talks
     to the cloud here, and one local control could not learn has a
     repair of its own saying why.
+
+    It is taken away for all the others, whether or not it is there: it may
+    have been raised before the entry was last set up.
     """
-    silent = {
-        haid
-        for haid, appliance in appliances.items()
-        if not appliance.connected
-        and not appliance.model.described
-        and not reached_locally(haid)
-    }
-    for haid in before - silent:
-        ir.async_delete_issue(hass, DOMAIN, issue_id(NEVER_ANSWERED, haid))
-    for haid in silent:
+    for haid, appliance in appliances.items():
+        issue = issue_id(NEVER_ANSWERED, haid)
+        if appliance.connected or appliance.model.described or reached_locally(haid):
+            ir.async_delete_issue(hass, DOMAIN, issue)
+            continue
         ir.async_create_issue(
             hass,
             DOMAIN,
-            issue_id(NEVER_ANSWERED, haid),
+            issue,
             is_fixable=False,
             severity=ir.IssueSeverity.WARNING,
             translation_key="never_answered",
             translation_placeholders={
-                "name": appliances[haid].name,
-                "type": appliances[haid].type or "appliance",
+                "name": appliance.name,
+                "type": appliance.type or "appliance",
             },
         )
-    return silent
+
+
+@callback
+def take_back(hass: HomeAssistant, haid: str) -> None:
+    """Take away every repair about an appliance the account has no more."""
+    drop_old_names(hass, haid)
+    for kind in (NEVER_ANSWERED, UNREACHABLE):
+        ir.async_delete_issue(hass, DOMAIN, issue_id(kind, haid))

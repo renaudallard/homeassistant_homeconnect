@@ -466,6 +466,23 @@ async def test_removing_the_account_takes_its_repairs_away(
     assert not [issue for domain, issue in issues.issues if domain == DOMAIN]
 
 
+async def test_an_appliance_unpaired_takes_its_repair_away(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    hass_storage: dict[str, Any],
+) -> None:
+    made = await _set_up(hass, aioclient_mock, hass_storage, LOCAL)
+    issues = ir.async_get(hass)
+    of_the_oven = issue_id("local_unreachable", OVEN)
+    assert issues.async_get_issue(DOMAIN, of_the_oven) is not None
+
+    aioclient_mock.clear_requests()
+    serve(aioclient_mock, [fixture("washer")])
+    await made.runtime_data.coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(DOMAIN, of_the_oven) is None
+
+
 async def test_removing_the_account_takes_what_was_learnt_away(
     hass: HomeAssistant,
     aioclient_mock: AiohttpClientMocker,

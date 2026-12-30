@@ -616,6 +616,27 @@ async def test_the_complaint_is_taken_back_once_it_answers(
     assert complaint(hass, HAID) is None
 
 
+@pytest.mark.parametrize("paired", [True, False])
+async def test_the_complaint_is_taken_back_where_it_was_raised_before_a_reload(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, paired: bool
+) -> None:
+    """It answers by the time of the reload, or is not on the account then."""
+    offline = copy.deepcopy(fixture("washer"))
+    offline["appliance"]["connected"] = False
+    serve(aioclient_mock, [offline])
+    made = entry(hass)
+    with patch("custom_components.homeconnect.HomeConnectStream.start"):
+        await hass.config_entries.async_setup(made.entry_id)
+        await hass.async_block_till_done()
+        assert complaint(hass, HAID) is not None
+
+        aioclient_mock.clear_requests()
+        serve(aioclient_mock, [fixture("washer" if paired else "oven")])
+        await hass.config_entries.async_reload(made.entry_id)
+        await hass.async_block_till_done()
+    assert complaint(hass, HAID) is None
+
+
 async def test_a_machine_that_used_to_work_is_not_a_repair(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
