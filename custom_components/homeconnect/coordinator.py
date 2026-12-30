@@ -908,17 +908,18 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         now, and where either is not to be had there is no start. A favourite,
         which the cloud describes nothing of, is started without naming any.
         """
+        takes: dict[str, Feature] = {}
+        try:
+            takes = features(await self.api.program_options(haid, program), OPTION)
+        except HomeConnectRefused as refused:
+            if refused.key != UNSUPPORTED_PROGRAM:
+                self._look_again(haid)
+                raise
+        # Last, so that a change made since the start was asked for is in it.
         selected = await self.api.program(haid, SELECTED)
         if selected is None or selected.get("key") != program:
             self._look_again(haid)
             raise HomeConnectError("the cloud does not say that programme is set now")
-        try:
-            described = await self.api.program_options(haid, program)
-        except HomeConnectRefused as refused:
-            if refused.key != UNSUPPORTED_PROGRAM:
-                raise
-            return {}, {}
-        takes = features(described, OPTION)
         return named_at_start(option_values(selected), takes), takes
 
     async def _start_locally(

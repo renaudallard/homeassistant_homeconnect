@@ -281,6 +281,10 @@ async def test_nothing_is_started_where_what_it_is_set_to_is_not_known(
     with pytest.raises(HomeAssistantError):
         await start(hass)
     assert "PUT" not in [call[0] for call in washer.mock_calls]
+    if status in (404, 409):
+        # Refused, so what is on show is out of date.
+        made = hass.config_entries.async_entries("homeconnect")[0]
+        assert HAID in made.runtime_data.coordinator._settling
 
 
 async def delay(hass: HomeAssistant, by: str = "01:00:00") -> None:
@@ -400,6 +404,38 @@ async def test_a_delay_changed_while_a_start_is_prepared_goes_along(
     with patch.object(coordinator.api, "program_options", changing):
         await start(hass)
     assert puts(washer) == [[{"key": DELAY, "value": 7200}]]
+
+
+@pytest.mark.parametrize("to", [COTTON, EASY])
+async def test_what_is_changed_while_a_start_is_prepared_counts(
+    hass: HomeAssistant, washer: AiohttpClientMocker, to: str
+) -> None:
+    """Another temperature goes along. Another programme is not the one that
+    was asked for, and what is held back is left for it."""
+    set_to(washer, {TEMPERATURE: WARM}, {TEMPERATURE: {}})
+    washer.put(f"{AT}/programs/active", status=204)
+    await delay(hass)
+    made = hass.config_entries.async_entries("homeconnect")[0]
+    coordinator = made.runtime_data.coordinator
+    asking = coordinator.api.program_options
+    cold = "LaundryCare.Washer.EnumType.Temperature.Cold"
+
+    async def changing(haid: str, program: str) -> Any:
+        answer = await asking(haid, program)
+        washer.clear_requests()
+        set_to(washer, {TEMPERATURE: cold}, {TEMPERATURE: {}}, to)
+        washer.put(f"{AT}/programs/active", status=204)
+        return [*answer, {"key": DELAY}] if to == COTTON else answer
+
+    with patch.object(coordinator.api, "program_options", changing):
+        if to == COTTON:
+            await start(hass)
+            assert puts(washer)[0][0] == {"key": TEMPERATURE, "value": cold}
+        else:
+            with pytest.raises(HomeAssistantError, match="does not say"):
+                await start(hass)
+            assert puts(washer) == []
+            assert coordinator.data[HAID].pending == {DELAY: 3600}
 
 
 async def test_a_delay_set_while_a_start_is_on_its_way_is_for_the_next(
