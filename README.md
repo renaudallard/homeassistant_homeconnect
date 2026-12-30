@@ -118,6 +118,9 @@ minutes: 48 requests a day, whatever the number of appliances.
   start. Set it, press start, and the machine waits. It is offered as a clock,
   the hours and minutes to wait, rather than a count of seconds; a clock stops
   a second short of a full day, so a delay of exactly a day is held at that.
+  Over the cloud, where none is offered for the programme set by then, the
+  start fails and says so rather than going at once, and the delay is dropped:
+  the next start goes without it.
 - **Lamps as lamps** — an appliance keeps a light as two or three separate
   settings. They are gathered into one light entity with brightness and, for
   the decorative sort, colour.

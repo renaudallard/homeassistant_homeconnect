@@ -28,7 +28,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -154,31 +156,36 @@ async def test_an_option_that_only_goes_in_at_the_start_is_held_back(
 
 
 COTTON = "LaundryCare.Washer.Program.Cotton"
+EASY = "LaundryCare.Washer.Program.EasyCare"
 TEMPERATURE = "LaundryCare.Washer.Option.Temperature"
 SPIN = "LaundryCare.Washer.Option.SpinSpeed"
 WARM = "LaundryCare.Washer.EnumType.Temperature.GC60"
 FAST = "LaundryCare.Washer.EnumType.SpinSpeed.RPM1200"
 FINISH = "BSH.Common.Option.FinishInRelative"
+DELAY = "BSH.Common.Option.StartInRelative"
 
 
 def set_to(
-    mock: AiohttpClientMocker, held: dict[str, Any], takes: dict[str, Any]
+    mock: AiohttpClientMocker,
+    held: dict[str, Any],
+    takes: dict[str, Any],
+    program: str = COTTON,
 ) -> None:
-    """The cotton programme set to these, and taking those as things stand."""
+    """The programme set to these, and taking those as things stand."""
     mock.get(
         f"{AT}/programs/selected",
         json={
             "data": {
-                "key": COTTON,
+                "key": program,
                 "options": [{"key": key, "value": one} for key, one in held.items()],
             }
         },
     )
     mock.get(
-        f"{AT}/programs/available/{COTTON}",
+        f"{AT}/programs/available/{program}",
         json={
             "data": {
-                "key": COTTON,
+                "key": program,
                 "options": [
                     {"key": key, "constraints": limits} for key, limits in takes.items()
                 ],
@@ -274,16 +281,20 @@ async def test_nothing_is_started_where_what_it_is_set_to_is_not_known(
     assert "PUT" not in [call[0] for call in washer.mock_calls]
 
 
-async def test_starting_carries_what_was_held_back(
-    hass: HomeAssistant, washer: AiohttpClientMocker
-) -> None:
-    set_to(washer, {TEMPERATURE: WARM}, {TEMPERATURE: {}})
+async def delay(hass: HomeAssistant, by: str = "01:00:00") -> None:
     await hass.services.async_call(
         "time",
         "set_value",
-        {"entity_id": "time.washer_start_in_relative", "time": "01:00:00"},
+        {"entity_id": "time.washer_start_in_relative", "time": by},
         blocking=True,
     )
+
+
+async def test_starting_carries_what_was_held_back(
+    hass: HomeAssistant, washer: AiohttpClientMocker
+) -> None:
+    set_to(washer, {TEMPERATURE: WARM}, {TEMPERATURE: {}, DELAY: {}})
+    await delay(hass)
     washer.put(f"{AT}/programs/active", status=204)
     await start(hass)
     method, url, body = sent(washer)
@@ -292,8 +303,138 @@ async def test_starting_carries_what_was_held_back(
     assert body["data"]["key"] == COTTON
     assert body["data"]["options"] == [
         {"key": TEMPERATURE, "value": WARM},
-        {"key": "BSH.Common.Option.StartInRelative", "value": 3600},
+        {"key": DELAY, "value": 3600},
     ]
+
+
+def puts(mock: AiohttpClientMocker) -> list[Any]:
+    return [call[2]["data"]["options"] for call in mock.mock_calls if call[0] == "PUT"]
+
+
+@pytest.mark.parametrize("takes", [{}, {DELAY: {"access": "read"}}, None])
+async def test_a_delay_the_programme_does_not_take_is_not_left_out_unsaid(
+    hass: HomeAssistant, washer: AiohttpClientMocker, takes: dict[str, Any] | None
+) -> None:
+    """Sent along, it is reported to get the whole start refused, and so the
+    next. The start after goes without."""
+    if takes is None:
+        washer.get(
+            f"{AT}/programs/available/{COTTON}",
+            status=409,
+            json=refused("UnsupportedProgram"),
+        )
+    set_to(washer, {}, takes or {})
+    washer.put(f"{AT}/programs/active", status=204)
+    await delay(hass)
+    assert state_of(hass, "time.washer_start_in_relative") == "01:00:00"
+    with pytest.raises(HomeAssistantError, match="Start in relative is not offered"):
+        await start(hass)
+    assert puts(washer) == []
+    assert state_of(hass, "time.washer_start_in_relative") != "01:00:00"
+
+    await start(hass)
+    assert puts(washer) == [[]]
+
+
+async def test_a_delay_does_not_block_the_programme_chosen_after_it(
+    hass: HomeAssistant, washer: AiohttpClientMocker
+) -> None:
+    """Its clock is not there to change it while that programme is set."""
+    await delay(hass)
+    set_to(washer, {TEMPERATURE: WARM}, {TEMPERATURE: {}}, EASY)
+    washer.put(f"{AT}/programs/selected", status=204)
+    washer.put(f"{AT}/programs/active", status=204)
+    await hass.services.async_call(
+        "select",
+        "select_option",
+        {"entity_id": "select.washer_programme", "option": "Easy care"},
+        blocking=True,
+    )
+    assert state_of(hass, "time.washer_start_in_relative") == "unavailable"
+    washer.mock_calls.clear()
+    with pytest.raises(HomeAssistantError, match="Start in relative is not offered"):
+        await start(hass)
+    assert puts(washer) == []
+    await start(hass)
+    assert puts(washer) == [[{"key": TEMPERATURE, "value": WARM}]]
+
+
+async def test_a_delay_set_back_to_none_is_nothing_to_fail_over(
+    hass: HomeAssistant, washer: AiohttpClientMocker
+) -> None:
+    set_to(washer, {}, {})
+    washer.put(f"{AT}/programs/active", status=204)
+    await delay(hass)
+    await delay(hass, "00:00:00")
+    await start(hass)
+    assert puts(washer) == [[]]
+
+
+async def test_a_delay_is_kept_where_what_the_programme_takes_is_not_known(
+    hass: HomeAssistant, washer: AiohttpClientMocker
+) -> None:
+    washer.get(f"{AT}/programs/available/{COTTON}", status=500, json={})
+    set_to(washer, {}, {})
+    await delay(hass)
+    with pytest.raises(HomeAssistantError):
+        await start(hass)
+    assert state_of(hass, "time.washer_start_in_relative") == "01:00:00"
+
+
+async def test_a_delay_changed_while_a_start_is_prepared_goes_along(
+    hass: HomeAssistant, washer: AiohttpClientMocker
+) -> None:
+    set_to(washer, {}, {DELAY: {}})
+    washer.put(f"{AT}/programs/active", status=204)
+    await delay(hass)
+    made = hass.config_entries.async_entries("homeconnect")[0]
+    coordinator = made.runtime_data.coordinator
+    asking = coordinator.api.program_options
+
+    async def changing(haid: str, program: str) -> Any:
+        await coordinator.apply_option(haid, DELAY, 7200)
+        return await asking(haid, program)
+
+    with patch.object(coordinator.api, "program_options", changing):
+        await start(hass)
+    assert puts(washer) == [[{"key": DELAY, "value": 7200}]]
+
+
+@pytest.mark.parametrize("takes", [{}, {DELAY: {}}])
+async def test_pressed_twice_neither_start_goes_without_the_delay(
+    hass: HomeAssistant, washer: AiohttpClientMocker, takes: dict[str, Any]
+) -> None:
+    """The first lets go of it while the second is still being asked about."""
+    set_to(washer, {}, takes)
+    washer.put(f"{AT}/programs/active", status=204)
+    await delay(hass)
+    made = hass.config_entries.async_entries("homeconnect")[0]
+    coordinator = made.runtime_data.coordinator
+    asking = coordinator.api.program_options
+    both_asked, first_done = asyncio.Event(), asyncio.Event()
+    asked = 0
+
+    async def answering_one_by_one(haid: str, program: str) -> Any:
+        nonlocal asked
+        asked += 1
+        if asked == 1:
+            await both_asked.wait()
+        else:
+            both_asked.set()
+            await first_done.wait()
+        return await asking(haid, program)
+
+    with patch.object(coordinator.api, "program_options", answering_one_by_one):
+        first, second = (hass.async_create_task(start(hass)) for _ in range(2))
+        await asyncio.wait([first])
+        first_done.set()
+        answers = await asyncio.gather(first, second, return_exceptions=True)
+    assert asked == 2
+    if takes:
+        assert puts(washer) == [[{"key": DELAY, "value": 3600}]] * 2
+    else:
+        assert all(isinstance(one, HomeAssistantError) for one in answers)
+        assert puts(washer) == []
 
 
 async def test_choosing_a_programme_puts_it_in_the_selected_slot(
@@ -301,8 +442,8 @@ async def test_choosing_a_programme_puts_it_in_the_selected_slot(
 ) -> None:
     washer.put(f"{AT}/programs/selected", status=204)
     washer.get(
-        f"{AT}/programs/available/LaundryCare.Washer.Program.EasyCare",
-        json={"data": {"key": "LaundryCare.Washer.Program.EasyCare", "options": []}},
+        f"{AT}/programs/available/{EASY}",
+        json={"data": {"key": EASY, "options": []}},
     )
     await hass.services.async_call(
         "select",
@@ -317,7 +458,7 @@ async def test_choosing_a_programme_puts_it_in_the_selected_slot(
     )
     assert method == "PUT"
     assert url.endswith("/programs/selected")
-    assert body["data"]["key"] == "LaundryCare.Washer.Program.EasyCare"
+    assert body["data"]["key"] == EASY
 
 
 async def test_a_command_is_a_flag_that_only_goes_true(

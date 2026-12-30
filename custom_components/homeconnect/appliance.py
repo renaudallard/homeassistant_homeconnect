@@ -33,10 +33,12 @@ does that, and this is what it fills in and the entities read.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from .capability import Feature, Reading
+from .names import readable
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -138,6 +140,24 @@ def carried_options(appliance: Appliance, program: str) -> dict[str, Any]:
     return carried
 
 
+def named_at_start(
+    held: Mapping[str, Reading], takes: Mapping[str, Feature]
+) -> dict[str, Any]:
+    """What a programme on the cloud is set to that its start is to name.
+
+    An option given only at a start is left to the user. The appliance
+    reports a finishing time there that nobody asked for.
+    """
+    return {
+        key: one.value
+        for key, one in held.items()
+        if one.value is not None
+        and (option := takes.get(key)) is not None
+        and option.writable
+        and not option.start_only
+    }
+
+
 def with_other_fan_off(appliance: Appliance, key: str, value: Any) -> dict[str, Any]:
     """An option for a hood to start its programme again with, and the other
     fan level off alongside where one is set to a stage and the programme
@@ -221,6 +241,23 @@ class Appliance:
             if described is not None:
                 return described
         return None
+
+    def let_go(self, held: dict[str, Any], takes: Mapping[str, Feature]) -> str:
+        """Drop what of these a programme is not said to take, and name it.
+
+        It is reported to get a start refused, and set for another programme
+        it cannot be changed while this one is set. A delay set back to none
+        is dropped as well, and is nothing to name.
+        """
+        lost = []
+        for key in list(held):
+            option = takes.get(key)
+            if option is not None and option.writable:
+                continue
+            self.pending.pop(key, None)
+            if held.pop(key):
+                lost.append(readable(key))
+        return ", ".join(lost)
 
     @property
     def running(self) -> bool:

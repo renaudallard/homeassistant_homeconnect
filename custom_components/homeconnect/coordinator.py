@@ -64,6 +64,7 @@ from .appliance import (
     Appliance,
     Model,
     carried_options,
+    named_at_start,
     with_other_fan_off,
 )
 from .capability import (
@@ -71,6 +72,7 @@ from .capability import (
     OPTION,
     POWER_STATE,
     SETTING,
+    Feature,
     asked_for,
     feature,
     features,
@@ -917,22 +919,31 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
                 local, appliance, program, carried_options(appliance, program)
             )
             return
-        wanted = {**await self._set_to(haid, program), **appliance.pending}
-        options = [{"key": key, "value": value} for key, value in wanted.items()]
+        # As it is when asked, since another start may let go of it meanwhile.
+        held = dict(appliance.pending)
+        named, takes = await self._set_to(haid, program)
+        held |= appliance.pending
+        if left := appliance.let_go(held, takes):
+            # Without its delay it would go at once, so it does not go unsaid.
+            self.async_set_updated_data(self.data)
+            raise HomeConnectError(
+                f"{left} is not offered for this programme and has been dropped. "
+                "Starting again goes without it"
+            )
+        options = [{"key": key, "value": one} for key, one in (named | held).items()]
         await self.api.set_program(haid, ACTIVE, program, options)
         appliance.pending.clear()
         self._look_again(haid)
 
-    async def _set_to(self, haid: str, program: str) -> dict[str, Any]:
-        """What a programme on the cloud is set to, for a start to name.
+    async def _set_to(
+        self, haid: str, program: str
+    ) -> tuple[dict[str, Any], dict[str, Feature]]:
+        """What a start on the cloud is to name, and what the programme takes.
 
         A start is reported to take nothing over from the selected slot and to
         run what it does not name at the defaults, and to be refused whole
         for naming an option not taken at the moment. So both are asked for
         now, and where either is not to be had there is no start.
-
-        An option given only at a start is left to the user. The appliance
-        reports a finishing time there that nobody asked for.
         """
         selected = await self.api.program(haid, SELECTED)
         if selected is None or selected.get("key") != program:
@@ -943,16 +954,9 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         except HomeConnectRefused as refused:
             if refused.key != UNSUPPORTED_PROGRAM:
                 raise
-            return {}
+            return {}, {}
         takes = features(described, OPTION)
-        return {
-            key: held.value
-            for key, held in option_values(selected).items()
-            if held.value is not None
-            and (option := takes.get(key)) is not None
-            and option.writable
-            and not option.start_only
-        }
+        return named_at_start(option_values(selected), takes), takes
 
     async def _start_locally(
         self,
