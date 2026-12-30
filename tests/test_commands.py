@@ -402,6 +402,31 @@ async def test_a_delay_changed_while_a_start_is_prepared_goes_along(
     assert puts(washer) == [[{"key": DELAY, "value": 7200}]]
 
 
+async def test_a_delay_set_while_a_start_is_on_its_way_is_for_the_next(
+    hass: HomeAssistant, washer: AiohttpClientMocker
+) -> None:
+    set_to(washer, {}, {DELAY: {}})
+    washer.put(f"{AT}/programs/active", status=204)
+    await delay(hass)
+    made = hass.config_entries.async_entries("homeconnect")[0]
+    coordinator = made.runtime_data.coordinator
+    putting = coordinator.api.set_program
+
+    async def changing(*asked: Any) -> None:
+        await coordinator.apply_option(asked[0], DELAY, 7200)
+        await putting(*asked)
+
+    with patch.object(coordinator.api, "set_program", changing):
+        await start(hass)
+    assert state_of(hass, "time.washer_start_in_relative") == "02:00:00"
+    await start(hass)
+    sent_along = [[{"key": DELAY, "value": value}] for value in (3600, 7200)]
+    assert puts(washer) == sent_along
+    # And neither is sent a second time.
+    await start(hass)
+    assert puts(washer) == [*sent_along, []]
+
+
 @pytest.mark.parametrize("takes", [{}, {DELAY: {}}])
 async def test_pressed_twice_neither_start_goes_without_the_delay(
     hass: HomeAssistant, washer: AiohttpClientMocker, takes: dict[str, Any]

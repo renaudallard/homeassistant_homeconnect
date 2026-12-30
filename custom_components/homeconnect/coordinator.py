@@ -891,7 +891,10 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
             )
         options = [{"key": key, "value": one} for key, one in (named | held).items()]
         await self.api.set_program(haid, ACTIVE, program, options)
-        appliance.pending.clear()
+        for key, value in held.items():
+            # What was set meanwhile is for the next start.
+            if appliance.pending.get(key, UNSAID) == value:
+                del appliance.pending[key]
         self._look_again(haid)
 
     async def _set_to(
