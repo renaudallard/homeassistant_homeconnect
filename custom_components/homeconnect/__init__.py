@@ -71,7 +71,7 @@ from .errors import HomeConnectAuthError, HomeConnectError
 from .events import HomeConnectStream
 from .http import hidden_id, issue_id
 from .local import LocalControl
-from .store import local_store
+from .store import local_store, model_store
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -430,11 +430,12 @@ async def async_unload_entry(
 async def async_remove_entry(
     hass: HomeAssistant, entry: HomeConnectConfigEntry
 ) -> None:
-    """Take the account's repairs away with it.
+    """Take the account's repairs and what was learnt about it away with it.
 
-    Each is about one of its appliances, and with the account gone nothing
-    would ever raise or clear it again. Its devices are still there to say
-    which appliances those were.
+    Each repair is about one of its appliances, and with the account gone
+    nothing would ever raise or clear it again. Its devices are still there
+    to say which appliances those were. What was learnt holds the keys to
+    them, which have no business staying on the disk.
     """
     devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     for device in devices:
@@ -443,3 +444,8 @@ async def async_remove_entry(
                 _drop_old_names(hass, haid)
                 for repair in (NEVER_ANSWERED, _UNREACHABLE):
                     ir.async_delete_issue(hass, DOMAIN, issue_id(repair, haid))
+    # Side by side, so that one that can't be deleted does not keep the other.
+    await asyncio.gather(
+        local_store(hass, entry).async_remove(),
+        model_store(hass, entry).async_remove(),
+    )

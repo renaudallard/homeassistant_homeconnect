@@ -465,6 +465,41 @@ async def test_removing_the_account_takes_its_repairs_away(
     assert not [issue for domain, issue in issues.issues if domain == DOMAIN]
 
 
+async def test_removing_the_account_takes_what_was_learnt_away(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    hass_storage: dict[str, Any],
+) -> None:
+    """The keys to its appliances above all, and nothing of another account."""
+
+    def kept() -> set[str]:
+        return {name for name in hass_storage if name.startswith(f"{DOMAIN}.")}
+
+    made = await _set_up(hass, aioclient_mock, hass_storage, MIXED)
+    others = {f"{DOMAIN}.another.local", f"{DOMAIN}.another.models"}
+    for name in others:
+        hass_storage[name] = {"version": STORE_VERSION, "key": name, "data": {}}
+    of_this = {f"{DOMAIN}.{made.entry_id}.{kind}" for kind in ("local", "models")}
+    assert kept() == of_this | others
+
+    # An address heard just before is not written down afterwards either.
+    control = made.runtime_data.local
+    moved = Where("192.0.2.77", 443)
+    with (
+        _standing_in(),
+        patch.object(
+            control._finder, "where", lambda haid: moved if haid == WASHER else None
+        ),
+    ):
+        control._look_again()
+        await hass.config_entries.async_remove(made.entry_id)
+        async_fire_time_changed(
+            hass, dt_util.utcnow() + timedelta(seconds=local.REMEMBER_AFTER + 1)
+        )
+        await hass.async_block_till_done()
+    assert kept() == others
+
+
 @pytest.mark.parametrize(("transport", "level"), [(LOCAL, "WARNING"), (MIXED, "INFO")])
 async def test_an_appliance_without_a_key_is_only_a_warning_where_it_is_lost(
     hass: HomeAssistant,
