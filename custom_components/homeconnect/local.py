@@ -505,6 +505,8 @@ class LocalControl:
         # Where the user says an appliance is. Never written down with what
         # was found, so taking one away goes back to that.
         self._given = {haid: Where(host) for haid, host in (hosts or {}).items()}
+        # Whether an address was ever left to be written down later.
+        self._put_off = False
 
     async def load(self) -> None:
         """Read back what was learnt about these appliances last time."""
@@ -610,6 +612,7 @@ class LocalControl:
         address heard a moment ago is not worth one of its own: whatever is
         written last is what is wanted, and a few seconds late will do.
         """
+        self._put_off = True
         self._store.async_delay_save(self._stored, REMEMBER_AFTER)
 
     def knows(self, haid: str) -> bool:
@@ -699,6 +702,12 @@ class LocalControl:
         # appliance this control has already let go of.
         self._spawn = None
         await self._finder.stop()
+        if self._put_off:
+            # Now, as setting up again waits for this, if only ten seconds.
+            # Later it would go over what the next control has stored. Done
+            # even where it has been written since, as that may still be under
+            # way.
+            await self._store.async_save(self._stored())
         links, self._links = self._links, {}
         for link in links.values():
             await link.stop()
@@ -765,9 +774,9 @@ class LocalControl:
     async def _found(self, haid: str) -> None:
         """Say that an appliance on the cloud has turned up on the network.
 
-        Where it is is written straight away rather than in a while: setting
-        up again reads it back, and an address still waiting to be written
-        would leave it on the cloud, to be found again, over and over.
+        Where it is is written first, since setting up again reads it back.
+        Otherwise the appliance would stay on the cloud and be found again,
+        over and over.
         """
         await self._store.async_save(self._stored())
         _LOGGER.debug("found %s on the network", hidden_id(haid))

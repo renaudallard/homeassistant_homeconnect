@@ -39,6 +39,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -48,7 +49,11 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.homeconnect import iddf, local
@@ -339,6 +344,79 @@ async def test_turning_up_on_the_network_takes_it_over(
     assert stored["host"] == SEEN.host
     # And until then the cloud still has it.
     assert state_of(hass, "sensor.washer_transport") == "cloud"
+
+
+async def test_setting_up_again_loses_neither_what_was_heard_nor_what_is_learnt(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    hass_storage: dict[str, Any],
+) -> None:
+    """A new address waits a while to be written down. Left waiting, it was
+    not there to be read back, and was then written over what had been learnt
+    since, which could be the key of an appliance."""
+    made = await _set_up(hass, aioclient_mock, hass_storage, LOCAL)
+    control = made.runtime_data.local
+    assert not control.knows(OVEN)
+    name = f"{DOMAIN}.{made.entry_id}.local"
+    moved = Where("192.0.2.77", 443)
+    both = {WASHER: {"key": "AAAA"}, OVEN: {"key": "BBBB"}}
+    with (
+        _standing_in(),
+        patch(
+            "custom_components.homeconnect.api.HomeConnectAccount.keys",
+            AsyncMock(return_value=both),
+        ),
+    ):
+        with patch.object(
+            control._finder, "where", lambda haid: moved if haid == WASHER else None
+        ):
+            control._look_again()
+            await hass.async_block_till_done()
+        assert hass_storage[name]["data"][WASHER]["host"] == SEEN.host
+
+        await hass.config_entries.async_reload(made.entry_id)
+        await hass.async_block_till_done()
+        after = made.runtime_data.local
+        assert after is not control
+        assert after._known[WASHER].where == moved
+        assert after.knows(OVEN)
+
+        async_fire_time_changed(
+            hass, dt_util.utcnow() + timedelta(seconds=local.REMEMBER_AFTER + 1)
+        )
+        await hass.async_block_till_done()
+    kept = hass_storage[name]["data"]
+    assert {haid: (one["key"], one["host"]) for haid, one in kept.items()} == {
+        WASHER: ("AAAA", moved.host),
+        OVEN: ("BBBB", None),
+    }
+
+
+@pytest.mark.parametrize("heard", [False, True])
+async def test_stopping_writes_down_only_what_was_put_off(
+    hass: HomeAssistant, heard: bool
+) -> None:
+    """Even where the store has begun to write it, since setting up again
+    does not wait for the store."""
+    store = MagicMock(async_save=AsyncMock())
+    control = local.LocalControl(
+        hass, object(), object(), store, lambda *_a: None, lambda *_a: None
+    )
+    control._known = {WASHER: local.Known(key="AAAA", iv=None, entries={}, where=SEEN)}
+    moved = Where("192.0.2.77", 443)
+    with (
+        _standing_in(),
+        patch.object(control._finder, "where", lambda _haid: moved if heard else None),
+    ):
+        await control.start(lambda work: work.close())
+        if heard:
+            store.async_delay_save.call_args.args[0]()
+        await control.stop()
+    if heard:
+        store.async_save.assert_awaited_once_with(control._stored())
+        assert control._stored()[WASHER]["host"] == moved.host
+    else:
+        store.async_save.assert_not_awaited()
 
 
 async def test_the_cloud_going_down_takes_only_its_appliances_with_it(
