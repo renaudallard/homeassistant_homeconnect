@@ -380,7 +380,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         local = self.local
         assert local is not None
         haid = appliance.id
-        self._describe_locally(appliance, local)
+        local.describe_to(appliance)
         appliance.connected = local.talking(haid)
         if held is not None:
             appliance.status = held.status
@@ -392,15 +392,6 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
             appliance.selected = held.selected
         return appliance
 
-    @staticmethod
-    def _describe_locally(appliance: Appliance, local: LocalControl) -> None:
-        described = local.described(appliance.id)
-        appliance.model.settings = described.settings
-        appliance.model.options = described.options
-        appliance.model.commands = described.commands
-        appliance.model.described = local.knows(appliance.id)
-        appliance.programs = described.programs
-
     @callback
     def described_locally(self, haid: str) -> None:
         """One appliance has said its description now stands differently."""
@@ -408,7 +399,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         local = self.local
         if appliance is None or local is None:
             return
-        self._describe_locally(appliance, local)
+        local.describe_to(appliance)
         self.async_set_updated_data(self.data)
 
     @callback

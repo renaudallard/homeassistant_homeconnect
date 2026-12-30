@@ -48,6 +48,7 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
 
+from .appliance import Appliance
 from .capability import NOT_A_FIGURE, OPTION, SETTING, STATUS, Feature, Reading
 from .content import content
 from .errors import HomeConnectError
@@ -686,6 +687,15 @@ class LocalControl:
 
     def described(self, haid: str) -> Described:
         return describe(self.entries(haid))
+
+    def describe_to(self, appliance: Appliance) -> None:
+        """Have an appliance go by what is known of it here."""
+        described = self.described(appliance.id)
+        appliance.model.settings = described.settings
+        appliance.model.options = described.options
+        appliance.model.commands = described.commands
+        appliance.model.described = self.knows(appliance.id)
+        appliance.programs = described.programs
 
     def talking(self, haid: str) -> bool:
         link = self._links.get(haid)
