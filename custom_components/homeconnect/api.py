@@ -81,6 +81,10 @@ TokenListener = Callable[[Tokens], Awaitable[None]]
 ACTIVE = "active"
 SELECTED = "selected"
 
+# What the cloud answers about a programme it describes nothing of, as a
+# favourite is. One that is only not on offer at the moment has another name.
+UNSUPPORTED_PROGRAM = "SDK.Error.UnsupportedProgram"
+
 
 def _members(payload: Any, named: str) -> list[dict[str, Any]]:
     """The list an answer carries, whatever else came with it.
@@ -367,8 +371,8 @@ class HomeConnectApi:
     async def program_options(self, haid: str, program: str) -> list[dict[str, Any]]:
         """What one programme can be adjusted by, and within what limits.
 
-        The answer is kept, so a refusal is raised rather than read as there
-        being nothing to adjust: the programme is not on offer at the moment.
+        A refusal is raised rather than read as there being nothing to adjust,
+        which may be kept: the programme is not on offer at the moment.
         """
         path = f"/homeappliances/{haid}/programs/available/{program}"
         status, payload = await self._call("GET", path)

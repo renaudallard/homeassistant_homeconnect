@@ -57,7 +57,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import ACTIVE, SELECTED, HomeConnectApi
+from .api import ACTIVE, SELECTED, UNSUPPORTED_PROGRAM, HomeConnectApi
 from .appliance import (
     DOOR_STATE,
     OPERATION_STATE,
@@ -907,12 +907,42 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
                 local, appliance, program, carried_options(appliance, program)
             )
             return
-        options = [
-            {"key": key, "value": value} for key, value in appliance.pending.items()
-        ]
+        wanted = {**await self._set_to(haid, program), **appliance.pending}
+        options = [{"key": key, "value": value} for key, value in wanted.items()]
         await self.api.set_program(haid, ACTIVE, program, options)
         appliance.pending.clear()
         self._look_again(haid)
+
+    async def _set_to(self, haid: str, program: str) -> dict[str, Any]:
+        """What a programme on the cloud is set to, for a start to name.
+
+        A start is reported to take nothing over from the selected slot and to
+        run what it does not name at the defaults, and to be refused whole
+        for naming an option not taken at the moment. So both are asked for
+        now, and where either is not to be had there is no start.
+
+        An option given only at a start is left to the user. The appliance
+        reports a finishing time there that nobody asked for.
+        """
+        selected = await self.api.program(haid, SELECTED)
+        if selected is None or selected.get("key") != program:
+            self._look_again(haid)
+            raise HomeConnectError("the appliance is not set to that programme now")
+        try:
+            described = await self.api.program_options(haid, program)
+        except HomeConnectRefused as refused:
+            if refused.key != UNSUPPORTED_PROGRAM:
+                raise
+            return {}
+        takes = features(described, OPTION)
+        return {
+            key: held.value
+            for key, held in option_values(selected).items()
+            if held.value is not None
+            and (option := takes.get(key)) is not None
+            and option.writable
+            and not option.start_only
+        }
 
     async def _start_locally(
         self,

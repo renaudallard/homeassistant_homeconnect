@@ -153,9 +153,131 @@ async def test_an_option_that_only_goes_in_at_the_start_is_held_back(
     assert state_of(hass, "time.washer_start_in_relative") == "01:00:00"
 
 
+COTTON = "LaundryCare.Washer.Program.Cotton"
+TEMPERATURE = "LaundryCare.Washer.Option.Temperature"
+SPIN = "LaundryCare.Washer.Option.SpinSpeed"
+WARM = "LaundryCare.Washer.EnumType.Temperature.GC60"
+FAST = "LaundryCare.Washer.EnumType.SpinSpeed.RPM1200"
+FINISH = "BSH.Common.Option.FinishInRelative"
+
+
+def set_to(
+    mock: AiohttpClientMocker, held: dict[str, Any], takes: dict[str, Any]
+) -> None:
+    """The cotton programme set to these, and taking those as things stand."""
+    mock.get(
+        f"{AT}/programs/selected",
+        json={
+            "data": {
+                "key": COTTON,
+                "options": [{"key": key, "value": one} for key, one in held.items()],
+            }
+        },
+    )
+    mock.get(
+        f"{AT}/programs/available/{COTTON}",
+        json={
+            "data": {
+                "key": COTTON,
+                "options": [
+                    {"key": key, "constraints": limits} for key, limits in takes.items()
+                ],
+            }
+        },
+    )
+
+
+async def start(hass: HomeAssistant) -> None:
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.washer_start_programme"}, blocking=True
+    )
+
+
+async def test_a_start_names_what_the_programme_is_set_to(
+    hass: HomeAssistant, washer: AiohttpClientMocker
+) -> None:
+    """One left out runs at the programme's default, whatever it was set to.
+    One the programme does not take now has the whole start refused."""
+    set_to(
+        washer,
+        {
+            TEMPERATURE: WARM,
+            SPIN: FAST,
+            "LaundryCare.Washer.Option.Prewash": False,
+            "BSH.Common.Option.RemainingProgramTime": 7200,
+            "LaundryCare.Washer.Option.Stains": None,
+            FINISH: 10800,
+        },
+        {
+            TEMPERATURE: {"access": "readWrite"},
+            SPIN: {},
+            "BSH.Common.Option.RemainingProgramTime": {"access": "read"},
+            "LaundryCare.Washer.Option.Stains": {},
+            FINISH: {"execution": "startonly"},
+        },
+    )
+    washer.put(f"{AT}/programs/active", status=204)
+    await start(hass)
+    method, url, body = sent(washer)
+    assert (method, url) == ("PUT", f"{AT}/programs/active")
+    assert body["data"] == {
+        "key": COTTON,
+        "options": [{"key": TEMPERATURE, "value": WARM}, {"key": SPIN, "value": FAST}],
+    }
+    assert len(washer.mock_calls) == 3
+
+
+def refused(key: str) -> dict[str, Any]:
+    return {"error": {"key": f"SDK.Error.{key}", "description": "no"}}
+
+
+async def test_a_programme_the_cloud_describes_nothing_of_is_started_all_the_same(
+    hass: HomeAssistant, washer: AiohttpClientMocker
+) -> None:
+    """As a favourite is. Whether it can be started is for the start to say."""
+    washer.get(
+        f"{AT}/programs/available/{COTTON}",
+        status=409,
+        json=refused("UnsupportedProgram"),
+    )
+    set_to(washer, {TEMPERATURE: WARM}, {})
+    washer.put(f"{AT}/programs/active", status=204)
+    await start(hass)
+    _, _, body = sent(washer)
+    assert body["data"] == {"key": COTTON, "options": []}
+
+
+@pytest.mark.parametrize(
+    ("asked", "status", "answer"),
+    [
+        ("selected", 500, {}),
+        ("selected", 404, refused("NoProgramSelected")),
+        ("selected", 409, refused("HomeAppliance.Connection.Initialization.Timeout")),
+        ("selected", 200, {"data": {"key": f"{COTTON}Eco", "options": []}}),
+        (f"available/{COTTON}", 500, {}),
+        (f"available/{COTTON}", 409, refused("ProgramNotAvailable")),
+    ],
+)
+async def test_nothing_is_started_where_what_it_is_set_to_is_not_known(
+    hass: HomeAssistant,
+    washer: AiohttpClientMocker,
+    asked: str,
+    status: int,
+    answer: dict[str, Any],
+) -> None:
+    """It would run at the defaults and look as though all went well."""
+    washer.get(f"{AT}/programs/{asked}", status=status, json=answer)
+    set_to(washer, {TEMPERATURE: WARM}, {TEMPERATURE: {}})
+    washer.put(f"{AT}/programs/active", status=204)
+    with pytest.raises(HomeAssistantError):
+        await start(hass)
+    assert "PUT" not in [call[0] for call in washer.mock_calls]
+
+
 async def test_starting_carries_what_was_held_back(
     hass: HomeAssistant, washer: AiohttpClientMocker
 ) -> None:
+    set_to(washer, {TEMPERATURE: WARM}, {TEMPERATURE: {}})
     await hass.services.async_call(
         "time",
         "set_value",
@@ -163,15 +285,14 @@ async def test_starting_carries_what_was_held_back(
         blocking=True,
     )
     washer.put(f"{AT}/programs/active", status=204)
-    await hass.services.async_call(
-        "button", "press", {"entity_id": "button.washer_start_programme"}, blocking=True
-    )
+    await start(hass)
     method, url, body = sent(washer)
     assert method == "PUT"
     assert url.endswith("/programs/active")
-    assert body["data"]["key"] == "LaundryCare.Washer.Program.Cotton"
+    assert body["data"]["key"] == COTTON
     assert body["data"]["options"] == [
-        {"key": "BSH.Common.Option.StartInRelative", "value": 3600}
+        {"key": TEMPERATURE, "value": WARM},
+        {"key": "BSH.Common.Option.StartInRelative", "value": 3600},
     ]
 
 

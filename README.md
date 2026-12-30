@@ -708,6 +708,15 @@ restarts. They describe the model rather than what it is doing, so two
 appliances of the same model ask once between them, and a restart asks not at
 all.
 
+Starting a programme through the cloud costs two calls more than the start
+itself. A start is reported to take nothing over from the selected programme:
+what it does not name runs at the defaults, and naming an option the programme
+does not take at the moment gets the whole start refused. So what the
+programme is set to and what it takes are both asked for first, and the start
+names what is in both. Where either can't be had, or the appliance has been set
+to another programme meanwhile, nothing is started and the action fails. A
+delay set at the appliance itself is not passed on, only one set here.
+
 ## Branding
 
 `custom_components/homeconnect/brand/` holds the two PNGs Home Assistant looks
