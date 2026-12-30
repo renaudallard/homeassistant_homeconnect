@@ -53,7 +53,6 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
-from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -83,6 +82,7 @@ from .capability import (
     reading,
     readings,
 )
+from .complaints import say_who_never_answered
 from .const import CONF_TRANSPORT, DOMAIN, LOCAL, MIXED
 from .errors import (
     HomeConnectAuthError,
@@ -92,7 +92,6 @@ from .errors import (
     HomeConnectTooManyRequests,
 )
 from .events import Event
-from .http import issue_id
 from .local import LocalControl, sort
 from .store import model_store
 
@@ -119,9 +118,6 @@ UNSETTLING = frozenset(
 # Long enough that a burst of events arriving together, which is what the end
 # of a cycle looks like, costs one look rather than six.
 SETTLE = 3.0
-
-# What one appliance's complaint is filed under, with a digest of its id.
-NEVER_ANSWERED = "never_answered"
 
 SCAN_INTERVAL = timedelta(minutes=1)
 # Once the cloud is really pushing, polling is only there to catch what a
@@ -314,43 +310,11 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
 
     @callback
     def _report(self, appliances: dict[str, Appliance]) -> None:
-        """Say plainly when an appliance is on the account and never answers.
-
-        Such an appliance gets one entity saying it is disconnected and no
-        explanation, which reads like the integration failing when it is the
-        appliance declining to talk to the cloud at all. Only one that has
-        never once answered is worth raising: a machine that used to work and
-        is switched off today is not something to repair.
-
-        Only one reached through the cloud: one reached directly never talks
-        to the cloud here, and one local control could not learn has a
-        repair of its own saying why.
-        """
-        if self._unloaded:
-            return
-        silent = {
-            haid
-            for haid, appliance in appliances.items()
-            if not appliance.connected
-            and not appliance.model.described
-            and not self.reached_locally(haid)
-        }
-        for haid in self._complained_about - silent:
-            ir.async_delete_issue(self.hass, DOMAIN, issue_id(NEVER_ANSWERED, haid))
-        for haid in silent:
-            ir.async_create_issue(
-                self.hass,
-                DOMAIN,
-                issue_id(NEVER_ANSWERED, haid),
-                is_fixable=False,
-                severity=ir.IssueSeverity.WARNING,
-                translation_key="never_answered",
-                translation_placeholders={
-                    "name": appliances[haid].name,
-                    "type": appliances[haid].type or "appliance",
-                },
+        """Say which appliances never answer, while there is an entry to say it."""
+        if not self._unloaded:
+            self._complained_about = say_who_never_answered(
+                self.hass, appliances, self.reached_locally, self._complained_about
             )
-        self._complained_about = silent
 
     async def _read(self, haid: str, described: dict[str, Any]) -> Appliance:
         """Everything about one appliance, as much of it as it will say.

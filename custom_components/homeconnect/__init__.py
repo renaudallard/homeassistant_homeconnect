@@ -54,6 +54,12 @@ from . import cards, hob
 from .api import HomeConnectAccount, HomeConnectApi
 from .auth import Tokens
 from .capability import DELAYED, GATHERED, platform_for
+from .complaints import (
+    NEVER_ANSWERED,
+    UNREACHABLE,
+    drop_old_names,
+    say_what_failed,
+)
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_EXPIRES_AT,
@@ -65,7 +71,7 @@ from .const import (
     LOCAL,
     MIXED,
 )
-from .coordinator import NEVER_ANSWERED, HomeConnectCoordinator
+from .coordinator import HomeConnectCoordinator
 from .entity import every_option
 from .errors import HomeConnectAuthError, HomeConnectError
 from .events import HomeConnectStream
@@ -234,7 +240,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HomeConnectConfigEntry) 
     await coordinator.async_config_entry_first_refresh()
     # Mixed reaches those through the cloud instead, which is nothing to
     # repair.
-    _say_what_failed(hass, coordinator, failed if transport == LOCAL else {})
+    say_what_failed(hass, coordinator.data, failed if transport == LOCAL else {})
 
     stream: HomeConnectStream | None = None
     if transport != LOCAL:
@@ -301,50 +307,6 @@ async def _learn(api: HomeConnectApi, local: LocalControl) -> dict[str, str]:
     return await local.learn(
         [str(one["haId"]) for one in listed if isinstance(one.get("haId"), str)]
     )
-
-
-# What a repair about one appliance local control could not learn is filed
-# under, with a digest of its id.
-_UNREACHABLE = "local_unreachable"
-
-
-@callback
-def _drop_old_names(hass: HomeAssistant, haid: str) -> None:
-    """Take away the repairs 0.1.34 and older filed under the appliance's id.
-
-    Those named the appliance in every diagnostics download, and the ones
-    filed since are named otherwise, so nothing would ever clear them.
-    """
-    for kind in (NEVER_ANSWERED, _UNREACHABLE):
-        ir.async_delete_issue(hass, DOMAIN, f"{kind}_{haid}")
-
-
-@callback
-def _say_what_failed(
-    hass: HomeAssistant, coordinator: HomeConnectCoordinator, failed: dict[str, str]
-) -> None:
-    """A repair for each appliance that could not be learnt, and only those.
-
-    Worked out again at every setup, so an appliance learnt since, or an entry
-    moved to the cloud, takes its repair away. Only this account's appliances
-    are looked at, which leaves another account's repairs alone.
-    """
-    for haid, appliance in coordinator.data.items():
-        _drop_old_names(hass, haid)
-        issue = issue_id(_UNREACHABLE, haid)
-        reason = failed.get(haid)
-        if reason is None:
-            ir.async_delete_issue(hass, DOMAIN, issue)
-            continue
-        ir.async_create_issue(
-            hass,
-            DOMAIN,
-            issue,
-            is_fixable=False,
-            severity=ir.IssueSeverity.WARNING,
-            translation_key="local_unreachable",
-            translation_placeholders={"name": appliance.name, "reason": reason},
-        )
 
 
 @callback
@@ -440,8 +402,8 @@ async def async_remove_entry(
     for device in devices:
         for kind, haid in device.identifiers:
             if kind == DOMAIN:
-                _drop_old_names(hass, haid)
-                for repair in (NEVER_ANSWERED, _UNREACHABLE):
+                drop_old_names(hass, haid)
+                for repair in (NEVER_ANSWERED, UNREACHABLE):
                     ir.async_delete_issue(hass, DOMAIN, issue_id(repair, haid))
     # Side by side, so that one that can't be deleted does not keep the other.
     await asyncio.gather(
