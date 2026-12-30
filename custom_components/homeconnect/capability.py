@@ -40,7 +40,7 @@ sent back, which is the caller's business rather than this module's.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -416,3 +416,53 @@ DELAYED = frozenset(
         "BSH.Common.Option.FinishInRelative",
     }
 )
+
+
+def features(described: list[dict[str, Any]], kind: str) -> dict[str, Feature]:
+    """A list of descriptions as the features they describe."""
+    found = (feature(node, kind) for node in described)
+    return {one.key: one for one in found if one is not None}
+
+
+def keys(described: list[dict[str, Any]]) -> tuple[str, ...]:
+    """What a list of descriptions describes, by key alone."""
+    return tuple(str(found["key"]) for found in described if found.get("key"))
+
+
+def names(described: Sequence[dict[str, Any] | None]) -> dict[str, str]:
+    """What the cloud calls each of these, where it said."""
+    return {
+        str(node["key"]): str(node["name"])
+        for node in described
+        if node and isinstance(node.get("key"), str) and node.get("name")
+    }
+
+
+def readings(described: list[dict[str, Any]]) -> dict[str, Reading]:
+    """A list of things the cloud reported, by the key of each."""
+    return {
+        str(node["key"]): reading(node)
+        for node in described
+        if isinstance(node.get("key"), str)
+    }
+
+
+def option_values(program: dict[str, Any] | None) -> dict[str, Reading]:
+    """What a programme reports for its own options."""
+    if not program:
+        return {}
+    options = program.get("options")
+    if not isinstance(options, list):
+        return {}
+    return readings([option for option in options if isinstance(option, dict)])
+
+
+def asked_for(described: Feature | None, value: Any) -> Reading:
+    """A reading standing for a value we have just sent.
+
+    The appliance will report it back with its own name for it in a moment.
+    Until then the name the description carries is the best there is, and
+    where there is none the value stands for itself.
+    """
+    shown = described.shown.get(value) if described and described.shown else None
+    return Reading(value=value, shown=shown, unit=described.unit if described else None)

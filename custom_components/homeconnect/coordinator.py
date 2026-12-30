@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
@@ -71,11 +71,15 @@ from .capability import (
     OPTION,
     POWER_STATE,
     SETTING,
-    Feature,
-    Reading,
+    asked_for,
     feature,
+    features,
+    keys,
     leaf,
+    names,
+    option_values,
     reading,
+    readings,
 )
 from .const import CONF_TRANSPORT, DOMAIN, LOCAL, MIXED
 from .errors import (
@@ -487,26 +491,26 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         haid = appliance.id
         if not appliance.model.described:
             await self._describe(haid, appliance.model)
-        appliance.status = _readings(await self.api.status(haid))
-        appliance.settings = _readings(await self.api.settings(haid))
-        appliance.events = _readings(await self.api.events(haid))
+        appliance.status = readings(await self.api.status(haid))
+        appliance.settings = readings(await self.api.settings(haid))
+        appliance.events = readings(await self.api.events(haid))
         await self._read_programs(appliance)
 
     async def _read_programs(self, appliance: Appliance) -> None:
         """Which programmes are on offer, which one is set, and its options."""
         haid = appliance.id
         offered = await self.api.available_programs(haid)
-        appliance.programs = _keys(offered)
+        appliance.programs = keys(offered)
         active = await self.api.program(haid, ACTIVE)
         selected = await self.api.program(haid, SELECTED)
-        appliance.program_names = _named(offered) | _named([active, selected])
+        appliance.program_names = names(offered) | names([active, selected])
         appliance.active = str(active["key"]) if active and active.get("key") else None
         appliance.selected = (
             str(selected["key"]) if selected and selected.get("key") else None
         )
         # Where both slots are filled they describe the same programme, and
         # what it is doing beats what it was set up to do.
-        appliance.options = _option_values(selected) | _option_values(active)
+        appliance.options = option_values(selected) | option_values(active)
         if appliance.program is not None:
             await self._read_options(appliance, appliance.program)
         await self._read_commands(appliance)
@@ -533,7 +537,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         if not appliance.remote_control or self._asked_at.get(appliance.id) == point:
             return
         try:
-            found = _keys(await self.api.commands(appliance.id))
+            found = keys(await self.api.commands(appliance.id))
         except HomeConnectConnectionError as err:
             # The rest has been read by now and is worth keeping without it.
             _LOGGER.debug("could not ask %s for commands: %s", appliance.name, err)
@@ -551,7 +555,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
             # Not on offer as it stands. It is asked again at the next look.
             _LOGGER.debug("no options of %s yet: %s", program, refused)
             return
-        appliance.model.options[program] = _features(described, OPTION)
+        appliance.model.options[program] = features(described, OPTION)
 
     @callback
     def _model(self, haid: str, described: dict[str, Any], locally: bool) -> Model:
@@ -590,7 +594,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
             found = feature(described or listed, SETTING)
             if found is not None:
                 model.settings[key] = found
-        model.commands = _keys(await self.api.commands(haid))
+        model.commands = keys(await self.api.commands(haid))
         model.described = True
 
     # What the stream says
@@ -788,7 +792,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         there showing what it was before. So what was asked for is written in
         straight away and the stream corrects it if the appliance disagreed.
         """
-        asked = _asked_for(self.data[haid].model.settings.get(key), value)
+        asked = asked_for(self.data[haid].model.settings.get(key), value)
         if (local := self._local_for(haid)) is not None:
             with self._showing(haid, lambda one: one.settings, {key: asked}):
                 await local.write(haid, key, value)
@@ -824,7 +828,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         await self.api.set_option(
             haid, ACTIVE if appliance.running else SELECTED, key, value
         )
-        appliance.options[key] = _asked_for(described, value)
+        appliance.options[key] = asked_for(described, value)
         self.async_set_updated_data(self.data)
 
     async def _option_locally(
@@ -840,7 +844,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         if running is not None:
             sent = with_other_fan_off(appliance, key, value)
         asked = {
-            name: _asked_for(appliance.option(name), one) for name, one in sent.items()
+            name: asked_for(appliance.option(name), one) for name, one in sent.items()
         }
         with self._showing(appliance.id, lambda one: one.options, asked):
             if running is None:
@@ -870,7 +874,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
             carried = carried_options(appliance, program)
             described = appliance.model.options.get(program, {})
             along = {
-                key: _asked_for(described[key], value)
+                key: asked_for(described[key], value)
                 for key, value in carried.items()
                 if local.wants_every_option(haid, starting)
             }
@@ -946,53 +950,3 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
             return
         await self.api.stop_program(haid)
         self._look_again(haid)
-
-
-def _features(described: list[dict[str, Any]], kind: str) -> dict[str, Feature]:
-    """A list of descriptions as the features they describe."""
-    found = (feature(node, kind) for node in described)
-    return {one.key: one for one in found if one is not None}
-
-
-def _keys(described: list[dict[str, Any]]) -> tuple[str, ...]:
-    """What a list of descriptions describes, by key alone."""
-    return tuple(str(found["key"]) for found in described if found.get("key"))
-
-
-def _named(described: Sequence[dict[str, Any] | None]) -> dict[str, str]:
-    """What the cloud calls each of these, where it said."""
-    return {
-        str(node["key"]): str(node["name"])
-        for node in described
-        if node and isinstance(node.get("key"), str) and node.get("name")
-    }
-
-
-def _readings(described: list[dict[str, Any]]) -> dict[str, Reading]:
-    """A list of things the cloud reported, by the key of each."""
-    return {
-        str(node["key"]): reading(node)
-        for node in described
-        if isinstance(node.get("key"), str)
-    }
-
-
-def _option_values(program: dict[str, Any] | None) -> dict[str, Reading]:
-    """What a programme reports for its own options."""
-    if not program:
-        return {}
-    options = program.get("options")
-    if not isinstance(options, list):
-        return {}
-    return _readings([option for option in options if isinstance(option, dict)])
-
-
-def _asked_for(described: Feature | None, value: Any) -> Reading:
-    """A reading standing for a value we have just sent.
-
-    The appliance will report it back with its own name for it in a moment.
-    Until then the name the description carries is the best there is, and
-    where there is none the value stands for itself.
-    """
-    shown = described.shown.get(value) if described and described.shown else None
-    return Reading(value=value, shown=shown, unit=described.unit if described else None)
