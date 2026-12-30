@@ -112,9 +112,9 @@ async def test_a_leftover_delayed_start_number_is_taken_out(
     hass: HomeAssistant, washer: MockConfigEntry
 ) -> None:
     """An appliance set up when the delay was a number keeps that number in the
-    registry; the time platform takes it out so it does not sit unavailable
-    beside the clock."""
-    from custom_components.homeconnect import time as time_platform
+    registry; it is taken out so it does not sit unavailable beside the clock,
+    also where no programme describes the delay just now."""
+    from custom_components.homeconnect import _forget_what_moved
     from custom_components.homeconnect.const import DOMAIN
 
     haid = "BOSCH-WAV28MH0GB-1234567890AB"
@@ -126,7 +126,10 @@ async def test_a_leftover_delayed_start_number_is_taken_out(
         config_entry=washer,
     )
     assert registry.async_get(made.entity_id) is not None
-    time_platform._drop_stale_numbers(hass, washer.runtime_data.coordinator)
+    coordinator = washer.runtime_data.coordinator
+    coordinator.data[haid].model.options.clear()
+    coordinator.data[haid].options.clear()
+    _forget_what_moved(hass, washer, coordinator)
     assert registry.async_get(made.entity_id) is None
 
 

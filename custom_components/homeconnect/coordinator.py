@@ -175,6 +175,8 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         # By model, since two appliances of the same model can do the same
         # things and reading it twice is two sets of calls for one answer.
         self._models: dict[str, Model] = {}
+        # All the account lists, one that could not be read included.
+        self.on_the_account: set[str] = set()
         self._held = hass.data.setdefault(HELD, {}).setdefault(entry.entry_id, {})
         self._streaming = False
         self._settling: dict[str, CALLBACK_TYPE] = {}
@@ -305,6 +307,9 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         # and what it said went to the one held until now.
         for appliance in directly:
             self._read_locally(appliance, (self.data or {}).get(appliance.id))
+        # Only along with what was read: a listing that led to nothing does not
+        # say that anything is gone.
+        self.on_the_account = {str(one.get("haId")) for one in listed}
         return appliances
 
     @callback

@@ -41,11 +41,9 @@ from typing import Any
 
 from homeassistant.components.time import TimeEntity
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .capability import DELAYED, NUMBER, OPTION
-from .const import DOMAIN
+from .capability import OPTION
 from .coordinator import HomeConnectCoordinator
 from .entity import SettableEntity, delayed_options, follow
 
@@ -58,25 +56,7 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: Any, add: AddEntitiesCallback
 ) -> None:
     coordinator = entry.runtime_data.coordinator
-    _drop_stale_numbers(hass, coordinator)
     follow(entry, coordinator, add, delayed_options, _delayed_time)
-
-
-def _drop_stale_numbers(
-    hass: HomeAssistant, coordinator: HomeConnectCoordinator
-) -> None:
-    """Take out the number a delayed-start option used to be.
-
-    It was a number before it was a clock. An appliance set up under the older
-    release keeps that number in the registry, where it would sit unavailable
-    for good beside the clock, so it is removed rather than left behind.
-    """
-    registry = er.async_get(hass)
-    for haid in coordinator.data:
-        for key in DELAYED:
-            stale = registry.async_get_entity_id(NUMBER, DOMAIN, f"{haid}-{key}")
-            if stale is not None:
-                registry.async_remove(stale)
 
 
 class HomeConnectTime(SettableEntity, TimeEntity):

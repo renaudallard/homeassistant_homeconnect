@@ -266,14 +266,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: HomeConnectConfigEntry) 
         api=api, coordinator=coordinator, stream=stream, local=local
     )
     _follow_the_account(hass, entry, coordinator)
-    # And again after every look at the account, since the poll is what
-    # catches an appliance being renamed or unpaired while this is running.
-    entry.async_on_unload(
-        coordinator.async_add_listener(
-            lambda: _follow_the_account(hass, entry, coordinator)
-        )
-    )
     _forget_what_moved(hass, entry, coordinator)
+    # What could not be read just now, and so has not said yet what its
+    # entities are to be.
+    unread = coordinator.on_the_account - coordinator.data.keys()
+
+    @callback
+    def follow() -> None:
+        """Again after every look at the account, since the poll is what
+        catches an appliance being renamed or unpaired while this is running."""
+        _follow_the_account(hass, entry, coordinator)
+        read = {
+            haid
+            for haid in unread & coordinator.data.keys()
+            if coordinator.data[haid].model.described
+        }
+        if read:
+            unread.difference_update(read)
+            _forget_what_moved(hass, entry, coordinator)
+
+    entry.async_on_unload(coordinator.async_add_listener(follow))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
@@ -311,8 +323,9 @@ def _follow_the_account(
 
     An appliance that has been unpaired keeps its device, its entities and its
     history until something says otherwise, and nothing else ever will. One
-    renamed in the app is renamed here too; a name the user gave the device
-    themselves is kept apart by Home Assistant and left alone.
+    listed that could not be read just now has not been. One renamed in the
+    app is renamed here too; a name the user gave the device themselves is
+    kept apart by Home Assistant and left alone.
     """
     registry = dr.async_get(hass)
     for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
@@ -320,14 +333,14 @@ def _follow_the_account(
             if domain != DOMAIN:
                 continue
             appliance = coordinator.data.get(identifier)
-            if appliance is None:
+            if identifier not in coordinator.on_the_account:
                 _LOGGER.debug("%s is no longer on the account", device.name)
                 take_back(hass, identifier)
                 hass.data[HELD][entry.entry_id].pop(identifier, None)
                 registry.async_update_device(
                     device.id, remove_config_entry_id=entry.entry_id
                 )
-            elif device.name != appliance.name:
+            elif appliance is not None and device.name != appliance.name:
                 registry.async_update_device(device.id, name=appliance.name)
 
 
@@ -346,20 +359,20 @@ def _forget_what_moved(
     entity taken away is a history thrown away, and that cannot be undone.
     An option is judged by the description its entity is made from, which is
     not always that of the last programme to name it.
+
+    The delayed start is the exception. It was a number before it was a clock,
+    and is only ever a clock now, whether or not it is described.
     """
     belongs: dict[str, set[str | None]] = {}
     for haid, appliance in coordinator.data.items():
+        belongs.update({f"{haid}-{key}": {Platform.TIME} for key in DELAYED})
         described = dict(appliance.model.settings)
         described.update((found.key, found) for found in every_option(appliance))
         for key, found in described.items():
             # A lamp is several keys gathered into one light, so what any of
             # them would have become on its own says nothing about it.
-            if key in GATHERED:
-                continue
-            # The time platform claims the delayed start, whatever it would
-            # otherwise have been.
-            platform = Platform.TIME if key in DELAYED else platform_for(found)
-            belongs.setdefault(f"{haid}-{key}", set()).add(platform)
+            if key not in GATHERED and key not in DELAYED:
+                belongs.setdefault(f"{haid}-{key}", set()).add(platform_for(found))
 
     registry = er.async_get(hass)
     for registered in er.async_entries_for_config_entry(registry, entry.entry_id):
