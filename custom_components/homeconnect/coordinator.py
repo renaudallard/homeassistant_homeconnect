@@ -42,6 +42,7 @@ only arranged when something happened that the stream cannot describe.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import defaultdict
 from collections.abc import Callable, Iterator
@@ -93,7 +94,7 @@ from .errors import (
 )
 from .events import Event
 from .local import LocalControl, sort
-from .store import model_store
+from .store import HELD, model_store
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -174,6 +175,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         # By model, since two appliances of the same model can do the same
         # things and reading it twice is two sets of calls for one answer.
         self._models: dict[str, Model] = {}
+        self._held = hass.data.setdefault(HELD, {}).setdefault(entry.entry_id, {})
         self._streaming = False
         self._settling: dict[str, CALLBACK_TYPE] = {}
         # Set as the entry is unloaded. A read asked for from outside it, as a
@@ -336,10 +338,10 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
             serial=str(described.get("serialnumber") or ""),
             connected=connected,
             model=model,
-            # By the same reference the appliance held before, so a start-only
-            # option set while this read is under way is not lost when the
-            # appliance built here replaces the one it was set on.
-            pending=held.pending if held else {},
+            # The one it had before, so a start-only option set while this
+            # read is under way is not lost when the appliance built here
+            # replaces the one it was set on.
+            pending=self._held.setdefault(haid, {}),
         )
         if locally:
             return self._read_locally(appliance, held)
@@ -785,22 +787,28 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
 
         An option that can only be given as a programme starts is held here
         until it does, since the cloud takes it, answers as though it worked
-        and quietly ignores it.
+        and quietly ignores it. One held already stays that way where the
+        appliance has come to be reached directly since, unless a programme
+        is running that can still be told.
         """
         appliance = self.data[haid]
+        held = dict(appliance.pending)
         described = appliance.option(key)
-        if described is not None and described.start_only:
+        start_only = described is not None and described.start_only
+        if start_only or (key in held and not appliance.running):
             appliance.pending[key] = value
             self.async_set_updated_data(self.data)
             return
         if (local := self._local_for(haid)) is not None:
             await self._option_locally(local, appliance, key, value)
-            return
-        await self.api.set_option(
-            haid, ACTIVE if appliance.running else SELECTED, key, value
-        )
-        appliance.options[key] = asked_for(described, value)
-        self.async_set_updated_data(self.data)
+        else:
+            await self.api.set_option(
+                haid, ACTIVE if appliance.running else SELECTED, key, value
+            )
+            appliance.options[key] = asked_for(described, value)
+            self.async_set_updated_data(self.data)
+        if key in held:
+            self._was_sent(appliance, {key: held[key]})
 
     async def _option_locally(
         self, local: LocalControl, appliance: Appliance, key: str, value: Any
@@ -882,20 +890,37 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         held = dict(appliance.pending)
         named, takes = await self._set_to(haid, program)
         held |= appliance.pending
+        self._let_go(appliance, held, takes)
+        options = [{"key": key, "value": one} for key, one in (named | held).items()]
+        await self.api.set_program(haid, ACTIVE, program, options)
+        self._was_sent(appliance, held)
+        self._look_again(haid)
+
+    @callback
+    def _was_sent(self, appliance: Appliance, sent: dict[str, Any]) -> None:
+        """Hold no more what the appliance has been sent, nor show it as held."""
+        appliance.no_longer_held(sent)
+        self._show_held()
+
+    def _show_held(self) -> None:
+        """Set up again meanwhile, the entry has other entities to show it."""
+        if (data := getattr(self.config_entry, "runtime_data", None)) is not None:
+            data.coordinator.async_update_listeners()
+
+    @callback
+    def _let_go(
+        self, appliance: Appliance, held: dict[str, Any], takes: dict[str, Feature]
+    ) -> None:
+        """Give up on a start where something held back is not for it.
+
+        Without its delay it would go at once, so it does not go unsaid.
+        """
         if left := appliance.let_go(held, takes):
-            # Without its delay it would go at once, so it does not go unsaid.
-            self.async_set_updated_data(self.data)
+            self._show_held()
             raise HomeConnectError(
                 f"{left} is not offered for this programme and has been dropped. "
                 "Starting again goes without it"
             )
-        options = [{"key": key, "value": one} for key, one in (named | held).items()]
-        await self.api.set_program(haid, ACTIVE, program, options)
-        for key, value in held.items():
-            # What was set meanwhile is for the next start.
-            if appliance.pending.get(key, UNSAID) == value:
-                del appliance.pending[key]
-        self._look_again(haid)
 
     async def _set_to(
         self, haid: str, program: str
@@ -933,18 +958,22 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
 
         Whatever was held back travels with the programme, which is what the
         slot takes: the programme and the set of options it is to run with, in
-        one message. It is let go of as it is sent, so that an option arriving
-        mid-write waits for the next start, and is held again where the start
-        fails, so that trying again does not leave it out.
+        one message. It is held until the appliance has taken it, so that a
+        second start asked for meanwhile, or after a failure, does not leave
+        it out.
         """
         sent = dict(appliance.pending)
-        appliance.pending.clear()
+        if (takes := appliance.model.options.get(program)) is not None:
+            # Nothing is said of one withdrawn for now, which the appliance
+            # refuses itself.
+            self._let_go(appliance, sent, takes)
         try:
             await local.program(appliance.id, program, sent, start=True, extra=carried)
-        except Exception:
-            for key, value in sent.items():
-                appliance.pending.setdefault(key, value)
+        except asyncio.CancelledError:
+            # It has gone out, whether or not anybody waits for the answer.
+            self._was_sent(appliance, sent)
             raise
+        self._was_sent(appliance, sent)
 
     async def stop_program(self, haid: str) -> None:
         """Stop whatever the appliance is doing.

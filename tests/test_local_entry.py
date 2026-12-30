@@ -51,6 +51,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.homeconnect import iddf, local
+from custom_components.homeconnect.capability import OPTION, Feature
 from custom_components.homeconnect.const import CONF_TRANSPORT, DOMAIN, LOCAL
 from custom_components.homeconnect.coordinator import HomeConnectCoordinator
 from custom_components.homeconnect.errors import (
@@ -851,21 +852,43 @@ async def test_a_programme_the_appliance_has_confirmed_is_kept(
     assert coordinator.data[HAID].selected == program
 
 
+def _set_to_one_taking(coordinator: HomeConnectCoordinator, *keys: str) -> None:
+    """A programme that takes these. Any the appliance numbers will do."""
+    program = "Cooking.Hob.Program.PowerLevel"
+    appliance = coordinator.data[HAID]
+    appliance.selected = program
+    appliance.model.options[program] = {
+        key: Feature(key, OPTION, access="readWrite") for key in keys
+    }
+
+
+def _held_as_shown(coordinator: HomeConnectCoordinator) -> list[dict[str, Any]]:
+    """What is held back, each time the entities are told to look again."""
+    shown: list[dict[str, Any]] = []
+    coordinator.async_add_listener(
+        lambda: shown.append(dict(coordinator.data[HAID].pending))
+    )
+    return shown
+
+
 async def test_a_start_given_up_on_does_not_send_its_options_twice(
     hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
 ) -> None:
     """They went out with it, whether or not anybody waits for the answer."""
     made, link = talking
     coordinator = made.runtime_data.coordinator
-    coordinator.data[HAID].selected = "Cooking.Hob.Program.PowerLevel"
-    coordinator.data[HAID].pending["BSH.Common.Setting.ChildLock"] = True
+    lock = "BSH.Common.Setting.ChildLock"
+    _set_to_one_taking(coordinator, lock)
+    coordinator.data[HAID].pending[lock] = True
     Deciding(link)
+    shown = _held_as_shown(coordinator)
     starting = hass.async_create_task(coordinator.start_program(HAID))
     await asyncio.sleep(0)
     starting.cancel()
     with pytest.raises(asyncio.CancelledError):
         await starting
     assert coordinator.data[HAID].pending == {}
+    assert shown == [{}]
 
 
 async def test_a_write_given_up_on_is_not_shown_as_done(
@@ -1001,9 +1024,8 @@ async def test_what_is_held_back_while_a_start_is_decided_is_kept(
     that fails keeps all of it, or the next try would leave a delay out."""
     made, link = talking
     coordinator = made.runtime_data.coordinator
-    program = "Cooking.Hob.Program.PowerLevel"
     lock, clock = "BSH.Common.Setting.ChildLock", "BSH.Common.Setting.AlarmClock"
-    coordinator.data[HAID].selected = program
+    _set_to_one_taking(coordinator, lock, clock)
     coordinator.data[HAID].pending[lock] = True
 
     async def changing_and_refusing() -> None:
@@ -1024,6 +1046,71 @@ async def test_what_is_held_back_while_a_start_is_decided_is_kept(
     await coordinator.start_program(HAID)
     assert link.programmed[-1] == (0x0109, [{"uid": 0x0102, "value": True}], True)
     assert coordinator.data[HAID].pending == {lock: False, clock: 60}
+
+
+async def test_what_was_held_back_for_the_cloud_goes_with_a_start_of_its_own(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """Held while the cloud reached the appliance, and changed since. Where
+    the programme does not take it, the start is given up and it is dropped."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    clock = "BSH.Common.Setting.AlarmClock"
+    _set_to_one_taking(coordinator, clock)
+    coordinator.data[HAID].pending[clock] = 3600
+    await coordinator.apply_option(HAID, clock, 7200)
+    assert link.written == []
+    uid = uids_by_key(coordinator.local.entries(HAID))[clock]
+    await coordinator.start_program(HAID)
+    assert link.programmed == [(0x0109, [{"uid": uid, "value": 7200}], True)]
+
+    coordinator.data[HAID].pending[clock] = 3600
+    _set_to_one_taking(coordinator)
+    with pytest.raises(HomeConnectError, match="is not offered"):
+        await coordinator.start_program(HAID)
+    assert len(link.programmed) == 1
+    assert coordinator.data[HAID].pending == {}
+
+
+async def test_started_twice_directly_neither_goes_without_what_was_held_back(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """The second is asked for before the first has been answered."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    clock = "BSH.Common.Setting.AlarmClock"
+    _set_to_one_taking(coordinator, clock)
+    coordinator.data[HAID].pending[clock] = 3600
+    appliance = Deciding(link)
+    first, second = (
+        hass.async_create_task(coordinator.start_program(HAID)) for _ in range(2)
+    )
+    await asyncio.sleep(0)
+    appliance.refuse(0)
+    with pytest.raises(HomeConnectRefused):
+        await first
+    shown = _held_as_shown(coordinator)
+    appliance.take(1)
+    await second
+    assert [len(options) for _, options, _ in link.programmed] == [1, 1]
+    assert coordinator.data[HAID].pending == {}
+    assert shown == [{}]
+
+
+async def test_a_programme_withdrawn_for_now_does_not_cost_what_is_held_back(
+    hass: HomeAssistant, talking: tuple[MockConfigEntry, Stub]
+) -> None:
+    """Its options are not known then, and the appliance says no by itself."""
+    made, link = talking
+    coordinator = made.runtime_data.coordinator
+    clock = "BSH.Common.Setting.AlarmClock"
+    _set_to_one_taking(coordinator, clock)
+    coordinator.data[HAID].model.options.clear()
+    coordinator.data[HAID].pending[clock] = 3600
+    link.deciding = AsyncMock(side_effect=HomeConnectRefused("code 526"))
+    with pytest.raises(HomeConnectRefused):
+        await coordinator.start_program(HAID)
+    assert coordinator.data[HAID].pending == {clock: 3600}
 
 
 async def test_a_write_that_fails_any_other_way_is_not_shown_as_done(

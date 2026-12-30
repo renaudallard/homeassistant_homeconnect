@@ -259,6 +259,12 @@ class Appliance:
                 lost.append(readable(key))
         return ", ".join(lost)
 
+    def no_longer_held(self, sent: dict[str, Any]) -> None:
+        """Drop what has been sent. What was set since is for the next start."""
+        for key, value in sent.items():
+            if key in self.pending and self.pending[key] == value:
+                del self.pending[key]
+
     @property
     def running(self) -> bool:
         """Whether a programme is under way."""

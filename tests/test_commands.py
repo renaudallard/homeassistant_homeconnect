@@ -29,15 +29,20 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
-from .common import API, set_up, state_of
+from custom_components.homeconnect.capability import OPTION, Feature
+from custom_components.homeconnect.errors import HomeConnectError, HomeConnectRefused
+
+from .common import API, fixture, serve, set_up, state_of
 
 HAID = "BOSCH-WAV28MH0GB-1234567890AB"
 AT = f"{API}/homeappliances/{HAID}"
@@ -311,6 +316,7 @@ async def test_starting_carries_what_was_held_back(
         {"key": TEMPERATURE, "value": WARM},
         {"key": DELAY, "value": 3600},
     ]
+    assert state_of(hass, "time.washer_start_in_relative") != "01:00:00"
 
 
 def puts(mock: AiohttpClientMocker) -> list[Any]:
@@ -461,6 +467,69 @@ async def test_a_delay_set_while_a_start_is_on_its_way_is_for_the_next(
     # And neither is sent a second time.
     await start(hass)
     assert puts(washer) == [*sent_along, []]
+
+
+@pytest.mark.parametrize("taken", [True, False])
+async def test_a_start_that_outlives_a_reload_shows_its_delay_as_gone(
+    hass: HomeAssistant, washer: AiohttpClientMocker, taken: bool
+) -> None:
+    """Sent or dropped. The clock is another entity by then, and what is held
+    is the same."""
+    set_to(washer, {}, {DELAY: {}} if taken else {})
+    washer.put(f"{AT}/programs/active", status=204)
+    await delay(hass)
+    made = hass.config_entries.async_entries("homeconnect")[0]
+    old = made.runtime_data.coordinator
+    # The last thing asked before the delay is sent, or found not to be taken.
+    step = "set_program" if taken else "program"
+    asking = getattr(old.api, step)
+    serve(washer, [fixture("washer")])
+
+    async def reloading(*asked: Any) -> Any:
+        with patch("custom_components.homeconnect.HomeConnectStream.start"):
+            await hass.config_entries.async_reload(made.entry_id)
+        assert state_of(hass, "time.washer_start_in_relative") == "01:00:00"
+        return await asking(*asked)
+
+    with (
+        patch.object(old.api, step, reloading),
+        contextlib.nullcontext() if taken else pytest.raises(HomeConnectError),
+    ):
+        await old.start_program(HAID)
+    assert made.runtime_data.coordinator is not old
+    assert puts(washer) == ([[{"key": DELAY, "value": 3600}]] if taken else [])
+    assert made.runtime_data.coordinator.data[HAID].pending == {}
+    assert state_of(hass, "time.washer_start_in_relative") != "01:00:00"
+
+
+@pytest.mark.parametrize("directly", [True, False])
+@pytest.mark.parametrize("taken", [True, False])
+async def test_a_held_delay_changed_while_a_programme_runs_is_sent_to_it(
+    hass: HomeAssistant, washer: AiohttpClientMocker, directly: bool, taken: bool
+) -> None:
+    """Started at the machine, say, and it can still be told. What was held
+    is out of date then, unless the appliance refuses."""
+    made = hass.config_entries.async_entries("homeconnect")[0]
+    coordinator = made.runtime_data.coordinator
+    appliance = coordinator.data[HAID]
+    await delay(hass)
+    appliance.active = COTTON
+    appliance.model.options[COTTON] = {
+        DELAY: Feature(DELAY, OPTION, access="readWrite")
+    }
+    asking = AsyncMock(side_effect=None if taken else HomeConnectRefused("no"))
+    local = SimpleNamespace(write=asking) if directly else None
+    with (
+        patch.object(coordinator, "_local_for", lambda _haid: local),
+        patch.object(coordinator.api, "set_option", asking),
+        contextlib.nullcontext() if taken else pytest.raises(HomeAssistantError),
+    ):
+        await delay(hass, "02:00:00")
+    assert asking.await_args is not None
+    assert asking.await_args.args[-2:] == (DELAY, 7200)
+    assert appliance.pending == ({} if taken else {DELAY: 3600})
+    shown = "02:00:00" if taken else "01:00:00"
+    assert state_of(hass, "time.washer_start_in_relative") == shown
 
 
 @pytest.mark.parametrize("takes", [{}, {DELAY: {}}])

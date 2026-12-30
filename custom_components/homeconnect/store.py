@@ -39,6 +39,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
+from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN
 
@@ -58,6 +59,12 @@ from .const import DOMAIN
 # power state has no values and is left a reading, and the value each
 # programme starts an option at.
 STORE_VERSION = 6
+
+# What is held back for the next start, by entry and by appliance, for as long
+# as Home Assistant runs. It is kept apart from the coordinator, which a reload
+# replaces: mixed reloads by itself, and a delay lost that way would have the
+# next start go at once.
+HELD: HassKey[dict[str, dict[str, dict[str, Any]]]] = HassKey(f"{DOMAIN}_held")
 
 
 class ModelStore(Store[dict[str, Any]]):

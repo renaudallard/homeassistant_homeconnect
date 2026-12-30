@@ -28,6 +28,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 from dataclasses import replace
@@ -56,6 +57,7 @@ from custom_components.homeconnect.coordinator import (
 from custom_components.homeconnect.entity import options
 from custom_components.homeconnect.events import Event
 from custom_components.homeconnect.http import issue_id
+from custom_components.homeconnect.store import HELD
 
 from .common import (
     API,
@@ -224,6 +226,66 @@ async def test_a_delay_set_while_the_account_is_being_read_is_kept(
     assert state_of(hass, "time.washer_start_in_relative") == "01:00:00"
 
 
+@pytest.mark.parametrize("gone", ["", "the account", "the appliance"])
+async def test_a_delay_outlives_a_reload_but_not_what_it_was_for(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, gone: str
+) -> None:
+    """Mixed reloads by itself, and the next start would go at once."""
+    made = await set_up(hass, aioclient_mock, "washer")
+    delay = "BSH.Common.Option.StartInRelative"
+    await made.runtime_data.coordinator.apply_option(HAID, delay, 3600)
+    with patch("custom_components.homeconnect.HomeConnectStream.start"):
+        if gone == "the account":
+            await hass.config_entries.async_remove(made.entry_id)
+            assert hass.data[HELD] == {}
+            return
+        if gone:
+            aioclient_mock.clear_requests()
+            serve(aioclient_mock, [fixture("oven")])
+            await made.runtime_data.coordinator.async_refresh()
+            assert HAID not in hass.data[HELD][made.entry_id]
+            return
+        await hass.config_entries.async_reload(made.entry_id)
+        await hass.async_block_till_done()
+    assert made.runtime_data.coordinator.data[HAID].pending == {delay: 3600}
+    assert state_of(hass, "time.washer_start_in_relative") == "01:00:00"
+
+
+async def test_a_read_from_before_a_reload_does_not_lose_a_delay_set_since(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """The washer was paired after that read had asked what there is."""
+    made = await set_up(hass, aioclient_mock, "oven")
+    old = made.runtime_data.coordinator
+    asked, answered = asyncio.Event(), asyncio.Event()
+    status = old.api.status
+
+    async def slow(haid: str) -> Any:
+        asked.set()
+        await answered.wait()
+        return await status(haid)
+
+    delay = "BSH.Common.Option.StartInRelative"
+    with (
+        patch.object(old.api, "status", slow),
+        patch("custom_components.homeconnect.HomeConnectStream.start"),
+    ):
+        late = hass.async_create_task(old.async_refresh())
+        await asked.wait()
+        aioclient_mock.clear_requests()
+        serve(aioclient_mock, [fixture("washer"), fixture("oven")])
+        await hass.config_entries.async_reload(made.entry_id)
+        now = made.runtime_data.coordinator
+        assert now is not old
+        await now.apply_option(HAID, delay, 3600)
+        answered.set()
+        await late
+    await now.async_refresh()
+    await hass.async_block_till_done()
+    assert now.data[HAID].pending == {delay: 3600}
+    assert device_for(hass, made, HAID) is not None
+
+
 async def test_an_appliance_taken_off_the_account_loses_its_device(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
@@ -238,6 +300,32 @@ async def test_an_appliance_taken_off_the_account_loses_its_device(
     await hass.async_block_till_done()
 
     assert device_for(hass, made, HAID) is None
+
+
+async def test_a_listing_that_leads_nowhere_takes_nothing_away(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """It names no appliance, which is not the same as there being none."""
+    made = await set_up(hass, aioclient_mock, "washer")
+    coordinator = made.runtime_data.coordinator
+    held = {"BSH.Common.Option.StartInRelative": 3600}
+    coordinator.data[HAID].pending.update(held)
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(
+        f"{API}/homeappliances", json={"data": {"homeappliances": [{"name": "Washer"}]}}
+    )
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert not coordinator.last_update_success
+    assert device_for(hass, made, HAID) is not None
+    assert hass.data[HELD][made.entry_id][HAID] == held
+
+    aioclient_mock.clear_requests()
+    serve(aioclient_mock, [fixture("washer")])
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert state_of(hass, "switch.washer_child_lock") == "off"
+    assert coordinator.data[HAID].pending == held
 
 
 async def test_an_appliance_unpaired_while_running_loses_its_device_on_the_next_look(

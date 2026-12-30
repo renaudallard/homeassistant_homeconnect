@@ -71,7 +71,7 @@ from .errors import HomeConnectAuthError, HomeConnectError
 from .events import HomeConnectStream
 from .http import hidden_id
 from .local import LocalControl
-from .store import local_store, model_store
+from .store import HELD, local_store, model_store
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -323,6 +323,7 @@ def _follow_the_account(
             if appliance is None:
                 _LOGGER.debug("%s is no longer on the account", device.name)
                 take_back(hass, identifier)
+                hass.data[HELD][entry.entry_id].pop(identifier, None)
                 registry.async_update_device(
                     device.id, remove_config_entry_id=entry.entry_id
                 )
@@ -398,6 +399,7 @@ async def async_remove_entry(
         for kind, haid in device.identifiers:
             if kind == DOMAIN:
                 take_back(hass, haid)
+    hass.data.get(HELD, {}).pop(entry.entry_id, None)
     # Side by side, so that one that can't be deleted does not keep the other.
     await asyncio.gather(
         local_store(hass, entry).async_remove(),
