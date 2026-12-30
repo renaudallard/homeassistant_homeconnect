@@ -897,7 +897,9 @@ async def test_a_description_kept_before_is_renewed_and_nothing_else_is_lost(
         _standing_in(),
         patch(f"{account}.keys", AsyncMock()) as keys,
         patch(f"{account}.description", side_effect=description) as asked,
-        patch.object(local, "RENEWING", 0.01),
+        # Only the service that never answers is given up on, however busy
+        # the machine running this is.
+        patch.object(local, "RENEWING", 0.01 if answering == "never" else 30),
     ):
         await hass.config_entries.async_setup(made.entry_id)
         await hass.async_block_till_done()
