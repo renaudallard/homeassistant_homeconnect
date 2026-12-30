@@ -372,19 +372,16 @@ class HomeConnectApi:
         """What one programme can be adjusted by, and within what limits.
 
         A refusal is raised rather than read as there being nothing to adjust,
-        which may be kept: the programme is not on offer at the moment.
+        which may be kept: the programme is not on offer at the moment. So is
+        its not being found, which says as little of its options.
         """
         path = f"/homeappliances/{haid}/programs/available/{program}"
         status, payload = await self._call("GET", path)
         if status == 404:
-            return []
+            key, described = failure(payload)
+            raise HomeConnectRefused(f"the programme is not found: {described}", key)
         self._expect_ok(status, payload, path)
-        options = _object(payload, "program").get("options")
-        return (
-            [option for option in options if isinstance(option, dict)]
-            if isinstance(options, list)
-            else []
-        )
+        return _members(payload, "options")
 
     async def program(self, haid: str, which: str) -> dict[str, Any] | None:
         """The programme in one of the two slots, or nothing if it is empty."""

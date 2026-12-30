@@ -131,14 +131,15 @@ async def test_what_a_model_can_do_is_read_once_and_kept(
 COTTON = "LaundryCare.Washer.Program.Cotton"
 
 
+@pytest.mark.parametrize("status", [404, 409])
 async def test_a_programme_not_on_offer_is_not_kept_as_having_no_options(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, status: int
 ) -> None:
     """The cloud refuses to describe one that is not on offer just then, and
     what is learnt of a programme is learnt once."""
     aioclient_mock.get(
         f"{API}/homeappliances/{HAID}/programs/available/{COTTON}",
-        status=409,
+        status=status,
         json={"error": {"key": "SDK.Error.ProgramNotAvailable"}},
     )
     made = await set_up(hass, aioclient_mock, "washer")

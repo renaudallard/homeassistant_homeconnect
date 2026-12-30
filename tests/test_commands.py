@@ -263,6 +263,8 @@ async def test_a_programme_the_cloud_describes_nothing_of_is_started_all_the_sam
         ("selected", 200, {"data": {"key": f"{COTTON}Eco", "options": []}}),
         (f"available/{COTTON}", 500, {}),
         (f"available/{COTTON}", 409, refused("ProgramNotAvailable")),
+        (f"available/{COTTON}", 404, {}),
+        (f"available/{COTTON}", 200, {"data": {"key": COTTON, "options": {}}}),
     ],
 )
 async def test_nothing_is_started_where_what_it_is_set_to_is_not_known(
