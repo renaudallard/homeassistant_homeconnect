@@ -155,8 +155,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: HomeConnectConfigEntry) 
     hob.register(hass)
     session = async_get_clientsession(hass)
 
+    known = entry.data[CONF_ACCESS_TOKEN]
+
     async def store(renewed: Tokens) -> None:
-        """Write a renewed pair back to the entry."""
+        """Write a renewed pair back to the entry.
+
+        A read may outlive the entry being unloaded. The pair it renews then
+        is not to replace one stored since, by the next setup or by signing in
+        again.
+        """
+        nonlocal known
+        if coordinator.unloaded and entry.data[CONF_ACCESS_TOKEN] != known:
+            return
+        known = renewed.access_token
         hass.config_entries.async_update_entry(
             entry,
             data={

@@ -57,6 +57,7 @@ from pytest_homeassistant_custom_component.common import (
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.homeconnect import iddf, local
+from custom_components.homeconnect.auth import Tokens
 from custom_components.homeconnect.const import (
     CLOUD,
     CONF_TRANSPORT,
@@ -66,6 +67,7 @@ from custom_components.homeconnect.const import (
 )
 from custom_components.homeconnect.coordinator import HomeConnectCoordinator
 from custom_components.homeconnect.errors import (
+    HomeConnectAuthError,
     HomeConnectConnectionError,
     HomeConnectRefused,
 )
@@ -558,6 +560,79 @@ async def test_a_read_still_under_way_leaves_what_is_kept_alone(
     assert (name in before) is not gone
     issues = ir.async_get(hass).issues
     assert not [issue for domain, issue in issues if domain == DOMAIN]
+
+
+@pytest.mark.parametrize("signed_in_since", [True, False])
+async def test_a_renewal_that_outlives_a_reload_does_not_replace_a_newer_one(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    hass_storage: dict[str, Any],
+    signed_in_since: bool,
+) -> None:
+    """The next setup goes by what is stored, so the newest is to stay there.
+    With nothing newer, what was renewed is not thrown away."""
+    made = await _set_up(hass, aioclient_mock, hass_storage, CLOUD, placed=False)
+    old = made.runtime_data.api
+    old._tokens = replace(old._tokens, expires_at=0.0)
+    asked, given = asyncio.Event(), asyncio.Event()
+
+    async def renew(*_asked: Any) -> Tokens:
+        asked.set()
+        await given.wait()
+        return Tokens("late", "late too", 9e9)
+
+    with _standing_in(), patch("custom_components.homeconnect.auth.renew", renew):
+        late = hass.async_create_task(old.headers())
+        await asked.wait()
+        if signed_in_since:
+            hass.config_entries.async_update_entry(
+                made, data={**made.data, "access_token": "newer"}
+            )
+        await hass.config_entries.async_reload(made.entry_id)
+        given.set()
+        await late
+        stored = "newer" if signed_in_since else "late"
+        assert made.data["access_token"] == stored
+
+        # The setup there now stores what it renews, whatever is there.
+        now = made.runtime_data.api
+        assert now is not old
+        await now._store(Tokens("renewed", "renewed too", 9e9))
+    assert made.data["access_token"] == "renewed"
+
+
+@pytest.mark.parametrize("at", ["appliances", "status"])
+async def test_a_refusal_after_a_reload_does_not_ask_to_sign_in_again(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    hass_storage: dict[str, Any],
+    at: str,
+) -> None:
+    """The entry may have been signed in to anew since. Where it has not, the
+    setup there now is refused as well and asks."""
+    made = await _set_up(hass, aioclient_mock, hass_storage, CLOUD, placed=False)
+    old = made.runtime_data.coordinator
+    asked, answered = asyncio.Event(), asyncio.Event()
+
+    async def refused(*_asked: Any) -> Any:
+        asked.set()
+        await answered.wait()
+        raise HomeConnectAuthError("rejected the access token")
+
+    with _standing_in(), patch.object(old.api, at, refused):
+        late = hass.async_create_task(old.async_refresh())
+        await asked.wait()
+        await hass.config_entries.async_reload(made.entry_id)
+        answered.set()
+        await late
+        await hass.async_block_till_done()
+        assert not hass.config_entries.flow.async_progress()
+
+        now = made.runtime_data.coordinator
+        with patch.object(now.api, at, refused):
+            await now.async_refresh()
+            await hass.async_block_till_done()
+        assert len(hass.config_entries.flow.async_progress()) == 1
 
 
 async def test_a_setup_that_fails_late_is_unloaded_as_well(

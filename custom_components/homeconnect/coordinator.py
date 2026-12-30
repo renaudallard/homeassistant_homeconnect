@@ -53,7 +53,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -182,7 +182,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         self._settling: dict[str, CALLBACK_TYPE] = {}
         # Set as the entry is unloaded. A read asked for from outside it, as a
         # dropped stream does, runs on, and is not to touch what is kept.
-        self._unloaded = False
+        self.unloaded = False
         # The point in a cycle each appliance was last asked for its commands
         # at, while it is still there.
         self._asked_at: dict[str, str] = {}
@@ -224,7 +224,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         _LOGGER.debug("read back %d model descriptions", len(self._models))
 
     async def _save_models(self) -> None:
-        if self._unloaded:
+        if self.unloaded:
             return
         await self._store.async_save(
             {name: model.as_stored() for name, model in self._models.items()}
@@ -237,7 +237,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         try:
             listed = await self.api.appliances()
         except HomeConnectAuthError as err:
-            raise ConfigEntryAuthFailed(str(err)) from err
+            raise self._turned_down(err) from err
         except HomeConnectTooManyRequests as err:
             # Being asked to slow down is not a failure. Keeping what we hold
             # is better than taking every entity away over one refused call.
@@ -288,7 +288,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
                     directly.append(appliances[haid])
             except HomeConnectAuthError as err:
                 # The account itself, rather than this one appliance.
-                raise ConfigEntryAuthFailed(str(err)) from err
+                raise self._turned_down(err) from err
             except HomeConnectError as err:
                 # One appliance that will not answer is one appliance. Taking
                 # the whole account away over it would take every other
@@ -312,10 +312,14 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         self.on_the_account = {str(one.get("haId")) for one in listed}
         return appliances
 
+    def _turned_down(self, err: HomeConnectAuthError) -> HomeAssistantError:
+        """Ask to sign in again, unless the entry has gone or is set up anew."""
+        return (UpdateFailed if self.unloaded else ConfigEntryAuthFailed)(str(err))
+
     @callback
     def _report(self, appliances: dict[str, Appliance]) -> None:
         """Say which appliances never answer, while there is an entry to say it."""
-        if not self._unloaded:
+        if not self.unloaded:
             say_who_never_answered(self.hass, appliances, self.reached_locally)
 
     async def _read(self, haid: str, described: dict[str, Any]) -> Appliance:
@@ -646,7 +650,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
         programmes it did not have a moment ago. Several such events arrive
         together, so the look is put off until they stop.
         """
-        if self._unloaded:
+        if self.unloaded:
             return
         if thoroughly:
             self._thoroughly.add(haid)
@@ -683,7 +687,7 @@ class HomeConnectCoordinator(DataUpdateCoordinator[dict[str, Appliance]]):
     @callback
     def stop_settling(self) -> None:
         """Give up on every look that has not happened yet, and on any more."""
-        self._unloaded = True
+        self.unloaded = True
         for cancel in self._settling.values():
             cancel()
         self._settling.clear()
